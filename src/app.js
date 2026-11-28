@@ -2392,3 +2392,247 @@ document.addEventListener("DOMContentLoaded", () => {
   window.tdXfer = { export: doExport, import: doImport, mergeKey };
 })();
 /* ===== END DATA EXCHANGE ============================================================ */
+
+
+/* ===== START PHOTO KEEPER v2 (one photo per place, light, survives reload and restart) ===
+   - The photo you choose is shrunk once to screen size (a big camera photo becomes ~0.3-1 MB)
+     and kept as ONE small file in the browser/app storage (IndexedDB, no 5 MB text limit).
+   - A new photo REPLACES the old one (the old file is deleted, memory is freed).
+   - No huge text in localStorage, no extra work while the app runs: the image is just shown.
+   - Works the same in the browser and in the installed apps. Old saved photos are moved automatically.
+   Replace the earlier "PHOTO KEEPER" block with this one.
+   ================================================================================== */
+(() => {
+  'use strict';
+  if (window.tdPhotoKeeper) return;
+
+  const DB = 'ClockPhotoDB', STORE = 'photos';
+  const KINDS = {
+    table: { style: 'global-photo-style',       input: 'table-bg-file', clear: 'clear-table-bg-file', name: 'table-bg-name', legacy: 'saved-photo-css',       maxSide: 2560 },
+    clock: { style: 'global-clock-photo-style', input: 'clk-bg-file',   clear: 'clear-clk-bg-file',   name: 'clk-bg-name',   legacy: 'saved-clock-photo-css', maxSide: 1280 }
+  };
+  const CSS = {
+    table: u =>
+      '#grid-main, .grid-content, .scroller, .timetable-grid { background-image: url(' + u + ') !important; background-size: 100% auto !important; background-position: center !important; background-repeat: no-repeat !important; }\n' +
+      '.day-column:not(.today-col), .day-column:not(.today-col) .cell, #hours-sidebar .cell { background: transparent !important; background-color: transparent !important; }\n' +
+      '#hours-sidebar, #hours-sidebar .cell { background: var(--table-bg) !important; background-color: var(--table-bg) !important; }',
+    clock: u =>
+      '#face:not(.clock-blink-active):not([style*="opacity"]) { background-image: url(' + u + ') !important; background-size: cover !important; background-position: center !important; background-repeat: no-repeat !important; }'
+  };
+
+  /* ---------- IndexedDB: one record per place ---------- */
+  function idb(mode, fn) {
+    return new Promise((resolve, reject) => {
+      const open = indexedDB.open(DB, 1);
+      open.onupgradeneeded = () => open.result.createObjectStore(STORE);
+      open.onerror = () => reject(open.error);
+      open.onsuccess = () => {
+        const db = open.result;
+        const tx = db.transaction(STORE, mode);
+        const req = fn(tx.objectStore(STORE));
+        tx.oncomplete = () => { db.close(); resolve(req && req.result); };
+        tx.onerror = tx.onabort = () => { db.close(); reject(tx.error); };
+      };
+    });
+  }
+  const putPhoto = (k, blob) => idb('readwrite', s => s.put(blob, k));   // same key = the old photo is replaced
+  const getPhoto = k => idb('readonly', s => s.get(k));
+  const delPhoto = k => idb('readwrite', s => s.delete(k));
+
+  /* ---------- shrink a photo to screen size (done once, at upload) ---------- */
+  async function shrink(file, maxSide) {
+    try {
+      const bmp = await createImageBitmap(file);
+      const k = Math.min(1, maxSide / Math.max(bmp.width, bmp.height));
+      const w = Math.max(1, Math.round(bmp.width * k)), h = Math.max(1, Math.round(bmp.height * k));
+      const c = document.createElement('canvas');
+      c.width = w; c.height = h;
+      const x = c.getContext('2d');
+      x.fillStyle = '#fff'; x.fillRect(0, 0, w, h);
+      x.drawImage(bmp, 0, 0, w, h);
+      if (bmp.close) bmp.close();
+      const blob = await new Promise(r => c.toBlob(r, 'image/jpeg', 0.85));
+      c.width = c.height = 0;
+      return blob && blob.size < file.size ? blob : file;          // never make it bigger
+    } catch (_) { return file; }
+  }
+
+  /* ---------- show the stored photo (a small CSS text with a file address) ---------- */
+  const urls = {};
+  function show(kind, blob) {
+    if (urls[kind]) URL.revokeObjectURL(urls[kind]);               // free the previous photo
+    urls[kind] = URL.createObjectURL(blob);
+    let s = document.getElementById(KINDS[kind].style);
+    if (!s) { s = document.createElement('style'); s.id = KINDS[kind].style; document.head.appendChild(s); }
+    s.textContent = CSS[kind](urls[kind]);
+  }
+  const forgetOldText = kind => {                                  // the old text copy is not needed any more
+    const f = () => { try { localStorage.removeItem(KINDS[kind].legacy); } catch (_) {} };
+    f(); setTimeout(f, 100);
+  };
+
+  /* ---------- 1) at start: show the stored photo; move an old text photo into storage once ---------- */
+  async function restore(kind) {
+    try {
+      let blob = await getPhoto(kind);
+      if (!blob) {
+        const old = localStorage.getItem(KINDS[kind].legacy) || '';
+        const m = /url\(\s*["']?(data:[^"')]+)["']?\s*\)/.exec(old);
+        if (m) {
+          const raw = await (await fetch(m[1])).blob();
+          blob = await shrink(raw, KINDS[kind].maxSide);
+          await putPhoto(kind, blob);
+        }
+      }
+      if (blob) { show(kind, blob); forgetOldText(kind); }
+    } catch (e) { console.warn('Photo keeper (' + kind + '):', e); }
+  }
+
+  /* ---------- 2) a new photo: handled here instead of the heavy original handler ---------- */
+  window.addEventListener('change', async e => {
+    const t = e.target;
+    const kind = t && (t.id === KINDS.table.input ? 'table' : t.id === KINDS.clock.input ? 'clock' : null);
+    if (!kind) return;
+    e.stopImmediatePropagation();                                  // the original handler (huge text copy) is not run
+    const f = t.files && t.files[0];
+    if (!f) return;
+    const label = document.getElementById(KINDS[kind].name);
+    if (label) label.textContent = f.name;
+    try {
+      const blob = await shrink(f, KINDS[kind].maxSide);
+      await putPhoto(kind, blob);                                  // replaces the old photo
+      show(kind, blob);
+      forgetOldText(kind);
+    } catch (err) { console.warn('Photo keeper: could not save the photo', err); }
+  }, true);
+
+  /* ---------- 3) the "✕" button forgets the photo ---------- */
+  function wireClear() {
+    Object.keys(KINDS).forEach(kind => {
+      const b = document.getElementById(KINDS[kind].clear);
+      if (!b) return;
+      b.addEventListener('click', () => {
+        delPhoto(kind).catch(() => {});
+        if (urls[kind]) { URL.revokeObjectURL(urls[kind]); delete urls[kind]; }
+        forgetOldText(kind);
+      });
+    });
+  }
+
+  function start() { wireClear(); Object.keys(KINDS).forEach(restore); }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start);
+  else start();
+  window.addEventListener('pagehide', () => Object.keys(KINDS).forEach(k => { try { localStorage.removeItem(KINDS[k].legacy); } catch (_) {} }));
+
+  window.tdPhotoKeeper = { restore, show };
+})();
+/* ===== END PHOTO KEEPER v2 ========================================================== */
+
+
+/* ===== START RESET ALL DATA ============================================================
+
+   ================================================================================== */
+(() => {
+  'use strict';
+  if (window.tdReset) return;
+
+  let EN = false;
+  try { EN = localStorage.getItem('app-lang') === 'en'; } catch (_) {}
+  const T = EN ? {
+    btn: '🗑 Delete ALL data and reset the app',
+    hint: 'Deletes notes, planner events, settings, photos and melodies of THIS copy of the app and returns it to the default state. Cannot be undone. Tip: press “Export data” first.',
+    c1: 'Delete ALL saved data of this app (notes, planner events, settings, photos, melodies)?\nThis cannot be undone.',
+    c2: 'Last check: really delete everything and reset the app to its default state?',
+    busy: 'Deleting…'
+  } : {
+    btn: '🗑 Видалити ВСІ дані і скинути додаток',
+    hint: 'Видаляє нотатки, події планувальника, налаштування, фото та мелодії ЦІЄЇ копії додатку і повертає початковий стан. Скасувати неможливо. Порада: спочатку натисніть «Експорт даних».',
+    c1: 'Видалити ВСІ збережені дані цього додатку (нотатки, події планувальника, налаштування, фото, мелодії)?\nЦе неможливо скасувати.',
+    c2: 'Остання перевірка: справді видалити все і повернути додаток до початкового стану?',
+    busy: 'Видалення…'
+  };
+
+  const KNOWN_DBS = ['AlarmFileDB', 'ClockPhotoDB', 'PlannerAlarmDB'].concat(Array.from({ length: 12 }, (_, i) => 'Alarm' + (i + 2) + 'FileDB'));
+  const within = (p, ms) => Promise.race([p, new Promise(r => setTimeout(r, ms))]);
+
+  // empty every store of a database (works even if the app still holds it open)
+  const clearDb = name => new Promise(res => {
+    let done = false;
+    const fin = () => { if (!done) { done = true; res(); } };
+    try {
+      const rq = indexedDB.open(name);
+      rq.onerror = rq.onblocked = fin;
+      rq.onsuccess = () => {
+        const db = rq.result, stores = Array.from(db.objectStoreNames);
+        if (!stores.length) { db.close(); return fin(); }
+        try {
+          const tx = db.transaction(stores, 'readwrite');
+          stores.forEach(s => tx.objectStore(s).clear());
+          tx.oncomplete = tx.onerror = tx.onabort = () => { db.close(); fin(); };
+        } catch (_) { db.close(); fin(); }
+      };
+    } catch (_) { fin(); }
+  });
+  const delDb = name => new Promise(res => {
+    try { const r = indexedDB.deleteDatabase(name); r.onsuccess = r.onerror = r.onblocked = () => res(); } catch (_) { res(); }
+  });
+
+  async function wipe() {
+    // 1) IndexedDB: photos, alarm melodies
+    let names = KNOWN_DBS;
+    try {
+      if (indexedDB.databases) {
+        const list = await within(indexedDB.databases(), 1500);
+        if (Array.isArray(list)) names = Array.from(new Set(list.map(d => d.name).concat(KNOWN_DBS.filter(n => list.some(d => d.name === n))))).filter(Boolean);
+      }
+    } catch (_) {}
+    await Promise.all(names.map(async n => { await within(clearDb(n), 3000); await within(delDb(n), 2000); }));
+    // 2) caches, service workers, cookies
+    try { if (window.caches) for (const k of await caches.keys()) await caches.delete(k); } catch (_) {}
+    try { if (navigator.serviceWorker) for (const r of await navigator.serviceWorker.getRegistrations()) await r.unregister(); } catch (_) {}
+    try {
+      document.cookie.split(';').forEach(c => {
+        const n = c.split('=')[0].trim();
+        if (n) document.cookie = n + '=;expires=Thu, 01 Jan 1970 00:00:00 GMT;path=/';
+      });
+    } catch (_) {}
+    // 3) the last step, in the same moment as the restart, so the app cannot write anything in between
+    try { sessionStorage.clear(); } catch (_) {}
+    try { localStorage.clear(); } catch (_) {}
+    location.reload();
+  }
+
+  function build() {
+    const panel = document.getElementById('panel');
+    if (!panel) return false;
+    if (document.getElementById('td-reset-box')) return true;
+    const box = document.createElement('div');
+    box.id = 'td-reset-box';
+    box.setAttribute('data-no-tr', '1');
+    box.style.cssText = 'margin:26px 0 14px;padding-top:14px;border-top:2px solid #c0392b;';
+    box.innerHTML =
+      '<button type="button" id="td-reset-all" style="width:100%;padding:10px 12px;background:#c0392b;color:#fff;font-weight:700;border:none;border-radius:6px;cursor:pointer;">' + T.btn + '</button>' +
+      '<div id="td-reset-status" style="font-size:12px;color:#666;margin-top:6px;line-height:1.4;">' + T.hint + '</div>';
+    panel.appendChild(box);
+    box.querySelector('#td-reset-all').addEventListener('click', async e => {
+      if (!window.confirm(T.c1)) return;
+      if (!window.confirm(T.c2)) return;
+      e.target.disabled = true;
+      box.querySelector('#td-reset-status').textContent = T.busy;
+      try { await wipe(); } catch (err) { console.warn('Reset failed:', err); location.reload(); }
+    });
+    return true;
+  }
+  let tries = 0;
+  const timer = setInterval(() => { if (build() || ++tries > 60) clearInterval(timer); }, 500);
+
+  window.tdReset = { run: wipe };
+})();
+/* ===== END RESET ALL DATA =========================================================== */
+
+
+/* ===== REMOVE USELESS SETTING "Розмір цифр" (it never changed anything) ===== */
+(() => {
+  const t = setInterval(() => { const i = document.getElementById('v-num-fs'); if (i) { (i.closest('.row') || i).remove(); clearInterval(t); } }, 300);
+  setTimeout(() => clearInterval(t), 15000);
+})();
