@@ -2636,3 +2636,99 @@ document.addEventListener("DOMContentLoaded", () => {
   const t = setInterval(() => { const i = document.getElementById('v-num-fs'); if (i) { (i.closest('.row') || i).remove(); clearInterval(t); } }, 300);
   setTimeout(() => clearInterval(t), 15000);
 })();
+
+
+/* ===== START PHONE FIXES (touch drag of the clock, mp3 files, keyboard) ===============
+   1) the movable clock can be dragged with a finger
+   2) mp3 files chosen on a phone are copied into memory first, so they can be saved
+   3) text fields stay above the on-screen keyboard
+   ================================================================================== */
+(() => {
+  'use strict';
+  if (window.tdPhoneFixes) return;
+  window.tdPhoneFixes = true;
+
+  /* ---------- 1) drag the clock with a finger (the app only knew the mouse) ---------- */
+  function wireClock() {
+    const w = document.getElementById('master-widget');
+    if (!w || w.dataset.tdTouch) return !!w;
+    w.dataset.tdTouch = '1';
+    w.style.touchAction = 'none';
+    let active = false;
+    const fire = (target, type, t) => target.dispatchEvent(new MouseEvent(type, {
+      bubbles: true, cancelable: true, view: window, clientX: t.clientX, clientY: t.clientY, button: 0 }));
+    const end = e => {
+      if (!active) return;
+      active = false;
+      fire(document, 'mouseup', (e.changedTouches && e.changedTouches[0]) || { clientX: 0, clientY: 0 });
+    };
+    w.addEventListener('touchstart', e => {
+      if (e.touches.length !== 1) return;
+      active = true;
+      fire(e.target, 'mousedown', e.touches[0]);
+    }, { passive: true });
+    document.addEventListener('touchmove', e => {
+      if (!active) return;
+      if (e.touches.length !== 1) { end(e); return; }
+      e.preventDefault();                                   // do not scroll the page while dragging
+      fire(document, 'mousemove', e.touches[0]);
+    }, { passive: false });
+    document.addEventListener('touchend', end);
+    document.addEventListener('touchcancel', end);
+    return true;
+  }
+  if (!wireClock()) document.addEventListener('DOMContentLoaded', wireClock);
+
+  /* ---------- 2) mp3 files from the phone file picker ---------- */
+  // the file picker may return a file that cannot be stored directly: make an in-memory copy and pass that on
+  window.addEventListener('click', e => {
+    const i = e.target;
+    if (i && i.tagName === 'INPUT' && i.type === 'file' && /\.mp3/i.test(i.accept || '')) i.accept = 'audio/*,.mp3';
+  }, true);
+  window.addEventListener('change', async e => {
+    const i = e.target;
+    if (!i || i.tagName !== 'INPUT' || i.type !== 'file' || e.__tdCopied) return;
+    if (!/mp3|audio/i.test(i.accept || '')) return;
+    const f = i.files && i.files[0];
+    if (!f) return;
+    e.stopImmediatePropagation();
+    try {
+      const buf = await f.arrayBuffer();
+      const copy = new File([buf], f.name || 'melody.mp3', { type: f.type || 'audio/mpeg', lastModified: Date.now() });
+      const dt = new DataTransfer();
+      dt.items.add(copy);
+      i.files = dt.files;
+    } catch (err) { alert('MP3: ' + (err && err.name ? err.name : err)); return; }
+    const ev = new Event('change', { bubbles: true });
+    ev.__tdCopied = true;
+    i.dispatchEvent(ev);                                    // now the app's own handler runs with the safe copy
+  }, true);
+  // if saving a file into the app storage fails, say it instead of staying silent
+  const put = IDBObjectStore.prototype.put;
+  IDBObjectStore.prototype.put = function (value) {
+    const rq = put.apply(this, arguments);
+    if (value instanceof Blob) {
+      const tx = this.transaction;
+      tx.addEventListener('abort', () => alert('Save error: ' + ((tx.error && tx.error.name) || 'unknown')));
+    }
+    return rq;
+  };
+
+  /* ---------- 3) keep text fields above the on-screen keyboard ---------- */
+  const vv = window.visualViewport;
+  const setVvh = () => document.documentElement.style.setProperty('--vvh', (vv ? vv.height : window.innerHeight) + 'px');
+  setVvh();
+  if (vv) vv.addEventListener('resize', setVvh);
+  window.addEventListener('resize', setVvh);
+  const st = document.createElement('style');
+  st.textContent =
+    '.cal-modal { height: var(--vvh, 100%) !important; }\n' +
+    '#day-modal .cal-modal-content { height: var(--vvh, 100vh) !important; max-height: var(--vvh, 100vh) !important; }\n' +
+    '#day-modal .cal-textarea { height: auto !important; min-height: 0 !important; flex: 1 1 auto !important; }';
+  document.head.appendChild(st);
+  const isField = el => el && /^(TEXTAREA|INPUT)$/.test(el.tagName);
+  const reveal = () => { const el = document.activeElement; if (isField(el)) { try { el.scrollIntoView({ block: 'center' }); } catch (_) {} } };
+  document.addEventListener('focusin', e => { if (isField(e.target)) setTimeout(reveal, 350); });
+  if (vv) vv.addEventListener('resize', () => setTimeout(reveal, 100));
+})();
+/* ===== END PHONE FIXES ============================================================== */
