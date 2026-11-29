@@ -2638,97 +2638,113 @@ document.addEventListener("DOMContentLoaded", () => {
 })();
 
 
-/* ===== START PHONE FIXES (touch drag of the clock, mp3 files, keyboard) ===============
-   1) the movable clock can be dragged with a finger
-   2) mp3 files chosen on a phone are copied into memory first, so they can be saved
-   3) text fields stay above the on-screen keyboard
-   ================================================================================== */
+/* ===== START PHONE FIXES v2 (0% PC CPU, touch-only CSS) ============================ */
 (() => {
   'use strict';
-  if (window.tdPhoneFixes) return;
-  window.tdPhoneFixes = true;
+  if (window.tdPhoneFixesV2) return;
+  window.tdPhoneFixesV2 = true;
 
-  /* ---------- 1) drag the clock with a finger (the app only knew the mouse) ---------- */
+  /* 1) Drag clock with 1 finger via #face (0% CPU until touched) */
   function wireClock() {
     const w = document.getElementById('master-widget');
-    if (!w || w.dataset.tdTouch) return !!w;
-    w.dataset.tdTouch = '1';
-    w.style.touchAction = 'none';
-    let active = false;
-    const fire = (target, type, t) => target.dispatchEvent(new MouseEvent(type, {
-      bubbles: true, cancelable: true, view: window, clientX: t.clientX, clientY: t.clientY, button: 0 }));
-    const end = e => {
-      if (!active) return;
-      active = false;
-      fire(document, 'mouseup', (e.changedTouches && e.changedTouches[0]) || { clientX: 0, clientY: 0 });
-    };
-    w.addEventListener('touchstart', e => {
+    const face = document.getElementById('face');
+    if (!w || !face) return false;
+    if (face.dataset.tdTouch) return true;
+    face.dataset.tdTouch = '1';
+    face.style.touchAction = 'none';
+    let dragging = false, ox = 0, oy = 0;
+
+    face.addEventListener('touchstart', e => {
       if (e.touches.length !== 1) return;
-      active = true;
-      fire(e.target, 'mousedown', e.touches[0]);
+      dragging = true;
+      const t = e.touches[0];
+      ox = t.clientX - w.offsetLeft;
+      oy = t.clientY - w.offsetTop;
     }, { passive: true });
+
     document.addEventListener('touchmove', e => {
-      if (!active) return;
-      if (e.touches.length !== 1) { end(e); return; }
-      e.preventDefault();                                   // do not scroll the page while dragging
-      fire(document, 'mousemove', e.touches[0]);
+      if (!dragging) return;
+      if (e.touches.length !== 1) { dragging = false; return; }
+      e.preventDefault();
+      const t = e.touches[0];
+      w.style.left = (t.clientX - ox) + 'px';
+      w.style.top = (t.clientY - oy) + 'px';
+      w.style.right = 'auto';
+      w.style.bottom = 'auto';
     }, { passive: false });
-    document.addEventListener('touchend', end);
-    document.addEventListener('touchcancel', end);
+
+    const stop = () => { dragging = false; };
+    document.addEventListener('touchend', stop);
+    document.addEventListener('touchcancel', stop);
     return true;
   }
-  if (!wireClock()) document.addEventListener('DOMContentLoaded', wireClock);
+  const wt = setInterval(() => { if (wireClock()) clearInterval(wt); }, 400);
+  setTimeout(() => clearInterval(wt), 10000);
 
-  /* ---------- 2) mp3 files from the phone file picker ---------- */
-  // the file picker may return a file that cannot be stored directly: make an in-memory copy and pass that on
+  /* 2) Save MP3 as a clean Blob in IndexedDB (runs only on file selection) */
   window.addEventListener('click', e => {
     const i = e.target;
-    if (i && i.tagName === 'INPUT' && i.type === 'file' && /\.mp3/i.test(i.accept || '')) i.accept = 'audio/*,.mp3';
+    if (i && i.tagName === 'INPUT' && i.type === 'file' && /mp3|audio/i.test(i.accept || '')) {
+      i.removeAttribute('accept');
+    }
   }, true);
+
   window.addEventListener('change', async e => {
     const i = e.target;
-    if (!i || i.tagName !== 'INPUT' || i.type !== 'file' || e.__tdCopied) return;
-    if (!/mp3|audio/i.test(i.accept || '')) return;
+    if (!i || i.tagName !== 'INPUT' || i.type !== 'file') return;
+    if (!/^(db-file|db2-file|pas-file)$/.test(i.id) && !/^db\d+-file$/.test(i.id)) return;
     const f = i.files && i.files[0];
     if (!f) return;
     e.stopImmediatePropagation();
     try {
       const buf = await f.arrayBuffer();
-      const copy = new File([buf], f.name || 'melody.mp3', { type: f.type || 'audio/mpeg', lastModified: Date.now() });
-      const dt = new DataTransfer();
-      dt.items.add(copy);
-      i.files = dt.files;
-    } catch (err) { alert('MP3: ' + (err && err.name ? err.name : err)); return; }
-    const ev = new Event('change', { bubbles: true });
-    ev.__tdCopied = true;
-    i.dispatchEvent(ev);                                    // now the app's own handler runs with the safe copy
-  }, true);
-  // if saving a file into the app storage fails, say it instead of staying silent
-  const put = IDBObjectStore.prototype.put;
-  IDBObjectStore.prototype.put = function (value) {
-    const rq = put.apply(this, arguments);
-    if (value instanceof Blob) {
-      const tx = this.transaction;
-      tx.addEventListener('abort', () => alert('Save error: ' + ((tx.error && tx.error.name) || 'unknown')));
+      const blob = new Blob([buf], { type: f.type || 'audio/mpeg' });
+      let dbName = 'AlarmFileDB', storeName = 'mp3_store', keyName = 'track', msgId = 'db-msg', lsKey = 'alarm1-filename';
+      if (i.id === 'pas-file') {
+        dbName = 'PlannerAlarmDB'; storeName = 'mp3'; keyName = 'track'; msgId = 'pas-msg'; lsKey = 'pas-filename';
+      } else if (/^db(\d+)-file$/.test(i.id)) {
+        const n = i.id.match(/^db(\d+)-file$/)[1];
+        dbName = `Alarm${n}FileDB`; storeName = `mp3_store${n}`; keyName = `track${n}`; msgId = `db${n}-msg`; lsKey = `alarm${n}-filename`;
+      }
+      const req = indexedDB.open(dbName, 1);
+      req.onupgradeneeded = ev => { if (!ev.target.result.objectStoreNames.contains(storeName)) ev.target.result.createObjectStore(storeName); };
+      req.onsuccess = ev => {
+        const db = ev.target.result;
+        const tx = db.transaction(storeName, 'readwrite');
+        tx.objectStore(storeName).put(blob, keyName);
+        tx.oncomplete = () => {
+          const label = ' ✔ ' + (f.name || 'melody.mp3');
+          localStorage.setItem(lsKey, label);
+          const msg = document.getElementById(msgId);
+          if (msg) { msg.textContent = label; msg.style.color = '#2ecc71'; }
+          db.close();
+        };
+        tx.onerror = () => alert('MP3 save error: ' + (tx.error?.message || 'unknown'));
+      };
+    } catch (err) {
+      alert('MP3 read error: ' + (err?.message || err));
     }
-    return rq;
-  };
+  }, true);
 
-  /* ---------- 3) keep text fields above the on-screen keyboard ---------- */
-  const vv = window.visualViewport;
-  const setVvh = () => document.documentElement.style.setProperty('--vvh', (vv ? vv.height : window.innerHeight) + 'px');
-  setVvh();
-  if (vv) vv.addEventListener('resize', setVvh);
-  window.addEventListener('resize', setVvh);
+  /* 3) Keep text fields above Android keyboard (active ONLY on touch devices) */
   const st = document.createElement('style');
-  st.textContent =
-    '.cal-modal { height: var(--vvh, 100%) !important; }\n' +
-    '#day-modal .cal-modal-content { height: var(--vvh, 100vh) !important; max-height: var(--vvh, 100vh) !important; }\n' +
-    '#day-modal .cal-textarea { height: auto !important; min-height: 0 !important; flex: 1 1 auto !important; }';
+  st.textContent = `
+    @media (pointer: coarse) {
+      #day-modal .cal-modal-content, #mw-note-modal .mw-nm-box {
+        height: 100% !important; max-height: 100% !important;
+        padding-bottom: 45vh !important; overflow-y: auto !important;
+      }
+      #day-modal .cal-textarea, #mw-note-modal textarea {
+        min-height: 140px !important; flex: 0 0 auto !important;
+      }
+      .pl-plan { padding-bottom: 45vh !important; }
+    }
+  `;
   document.head.appendChild(st);
-  const isField = el => el && /^(TEXTAREA|INPUT)$/.test(el.tagName);
-  const reveal = () => { const el = document.activeElement; if (isField(el)) { try { el.scrollIntoView({ block: 'center' }); } catch (_) {} } };
-  document.addEventListener('focusin', e => { if (isField(e.target)) setTimeout(reveal, 350); });
-  if (vv) vv.addEventListener('resize', () => setTimeout(reveal, 100));
+  document.addEventListener('focusin', e => {
+    if (window.matchMedia('(pointer: coarse)').matches && e.target && /^(TEXTAREA|INPUT)$/.test(e.target.tagName)) {
+      setTimeout(() => e.target.scrollIntoView({ behavior: 'smooth', block: 'center' }), 300);
+    }
+  });
 })();
-/* ===== END PHONE FIXES ============================================================== */
+/* ===== END PHONE FIXES v2 ========================================================== */

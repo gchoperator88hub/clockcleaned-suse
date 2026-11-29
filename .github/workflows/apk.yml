@@ -17,6 +17,17 @@ jobs:
           npm i --no-save @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6
           npx cap init "Clock" com.gchgch.clock --web-dir dist
           npx cap add android
+          python3 - << 'EOF'
+          import glob
+          for p in glob.glob("android/app/src/main/java/**/MainActivity.java", recursive=True):
+              s = open(p).read()
+              hook = "\n    @Override\n    public void onStart() {\n        super.onStart();\n        android.webkit.WebSettings ws = this.bridge.getWebView().getSettings();\n        ws.setSupportZoom(true);\n        ws.setBuiltInZoomControls(true);\n        ws.setDisplayZoomControls(false);\n    }\n}\n"
+              open(p, "w").write(s[::-1].replace("}", hook[::-1], 1)[::-1])
+          m = "android/app/src/main/AndroidManifest.xml"
+          ms = open(m).read().replace('android:windowSoftInputMode="adjustResize"', '')
+          ms = ms.replace("<activity", '<activity android:windowSoftInputMode="adjustResize"', 1)
+          open(m, "w").write(ms)
+          EOF
           npx cap sync android
       - run: cd android && chmod +x gradlew && ./gradlew assembleDebug
       - uses: actions/upload-artifact@v4
