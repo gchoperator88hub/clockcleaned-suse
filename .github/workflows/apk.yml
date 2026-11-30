@@ -57,10 +57,13 @@ jobs:
           name: clock-apk
           path: android/app/build/outputs/apk/debug/app-debug.apk
 
-
-      # ===== START: PERMANENT APK UPDATE (SAFE TO DELETE) =====
-      - name: Version and Sign APK
+      # ===== START: DOWNLOAD FOLDER + PERMANENT APK UPDATE (SAFE TO DELETE) =====
+      - name: Add Filesystem, Version, and Sign APK
         run: |
+          npm i --no-save @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6 @capacitor/filesystem@6
+          sed -i 's/<application /<uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" \/>\n    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" \/>\n    <application /' android/app/src/main/AndroidManifest.xml
+          npx cap sync android
+
           sed -i "s/versionCode 1/versionCode ${{ github.run_number }}/" android/app/build.gradle
           sed -i "s/versionName \"1.0\"/versionName \"1.0.${{ github.run_number }}\"/" android/app/build.gradle
 
@@ -82,30 +85,14 @@ jobs:
           '
           openssl req -new -x509 -key /tmp/k.pem -out /tmp/c.pem -days 36500 -subj "/CN=Clock"
           openssl pkcs12 -export -in /tmp/c.pem -inkey /tmp/k.pem -out /tmp/k.p12 -name clock -passout pass:123456
-          keytool -importkeystore -srckeystore /tmp/k.p12 -srcstoretype PKCS12 -srcstorepass 123456 -destkeystore /tmp/k.jks -deststoretype JKS -deststorepass 123456 -alias clock
+          keytool -importkeystore -srckeystore /tmp/k.p12 -srcstoretype PKCS12 -srcstorepass 123456 -destkeystore /tmp/clock.jks -deststoretype JKS -deststorepass 123456 -alias clock
 
           cd android && ./gradlew assembleDebug
-          "$(find "$ANDROID_HOME/build-tools" -name apksigner | sort | tail -n 1)" sign --ks /tmp/k.jks --ks-pass pass:123456 --key-pass pass:123456 app/build/outputs/apk/debug/app-debug.apk
+          "$(find "$ANDROID_HOME/build-tools" -name apksigner | sort | tail -n 1)" sign --ks /tmp/clock.jks --ks-pass pass:123456 --key-pass pass:123456 app/build/outputs/apk/debug/app-debug.apk
 
       - uses: actions/upload-artifact@v4
         with:
           name: clock-apk
           path: android/app/build/outputs/apk/debug/app-debug.apk
           overwrite: true
-      # ===== END: PERMANENT APK UPDATE =====
-
-      # ===== START: DIRECT DOWNLOAD FOLDER SUPPORT (SAFE TO DELETE) =====
-      - name: Add Filesystem plugin and storage permissions
-        run: |
-          npm i --no-save @capacitor/filesystem@6
-          sed -i 's/<application /<uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" \/>\n    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" \/>\n    <application /' android/app/src/main/AndroidManifest.xml
-          npx cap sync android
-          cd android
-          ./gradlew assembleDebug
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: clock-apk
-          path: android/app/build/outputs/apk/debug/app-debug.apk
-          overwrite: true
-      # ===== END: DIRECT DOWNLOAD FOLDER SUPPORT =====
+      # ===== END: DOWNLOAD FOLDER + PERMANENT APK UPDATE =====
