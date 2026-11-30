@@ -2394,192 +2394,424 @@ document.addEventListener("DOMContentLoaded", () => {
 /* ===== END DATA EXCHANGE ============================================================ */
 
 
-/* ===== START FILES v4 (photos + melodies on the phone) ================================
-   
-   ================================================================================== */
+
+/* ===== START FILES v5: ANDROID PHOTOS + ALL MP3 MELODIES ===== */
 (() => {
   'use strict';
-  if (window.tdFilesV4) return;
-  window.tdFilesV4 = true;
+  if (window.tdFilesV5) return;
+  window.tdFilesV5 = true;
 
-  const cap = window.Capacitor;
-  const native = !!(cap && cap.isNativePlatform && cap.isNativePlatform());
-  const FS = native ? ((cap.Plugins && cap.Plugins.Filesystem) || (cap.registerPlugin && cap.registerPlugin('Filesystem'))) : null;
-  let EN = false; try { EN = localStorage.getItem('app-lang') === 'en'; } catch (_) {}
-  const T = EN ? {
-    unread: 'The chosen file cannot be read. Allow storage for the app: Settings → Apps → Clock → Permissions → Storage, then choose the file again.',
-    nosave: 'The photo could not be saved: ', saved: 'Photo saved'
-  } : {
-    unread: 'Вибраний файл неможливо прочитати. Дозвольте додатку доступ до пам’яті: Налаштування → Додатки → Clock → Дозволи → Пам’ять, потім виберіть файл ще раз.',
-    nosave: 'Фото не вдалося зберегти: ', saved: 'Фото збережено'
-  };
-  const say = m => { try { alert(m); } catch (_) {} };
+  // Ask Android to preserve this app's local storage where supported.
+  try {
+    if (navigator.storage && navigator.storage.persist) {
+      navigator.storage.persist().catch(() => {});
+    }
+  } catch (_) {}
 
-  /* ---------- 1) storage permission (Android) ---------- */
-  async function askStorage() {
-    try {
-      if (!FS) return true;
-      const p = await FS.checkPermissions();
-      if (p && p.publicStorage === 'granted') return true;
-      const r = await FS.requestPermissions();
-      return !!r && r.publicStorage === 'granted';
-    } catch (_) { return false; }
-  }
-  window.addEventListener('load', () => setTimeout(askStorage, 1500));
-  window.addEventListener('click', e => {                        // also when a file picker is opened
-    const i = e.target;
-    if (i && i.tagName === 'INPUT' && i.type === 'file') askStorage();
-  }, true);
+  const say = msg => alert(msg);
 
-  /* ---------- 2) can the chosen file be read at all? ---------- */
-  const readable = f => new Promise((res, rej) => {
-    const r = new FileReader();
-    r.onload = () => res(true);
-    r.onerror = () => rej(r.error);
-    r.readAsArrayBuffer(f.slice(0, 1024));
-  });
-  // a file that is chosen for a melody but cannot be read: tell why (the app's own save would fail silently)
-  window.addEventListener('change', async e => {
-    const i = e.target;
-    if (!i || i.tagName !== 'INPUT' || i.type !== 'file' || !e.__tdCopied) return;
-    const f = i.files && i.files[0];
-    if (!f) return;
-    try { await readable(f); } catch (_) { say(T.unread); askStorage(); }
-  }, true);
-  // if the app cannot put a file into its storage, say it (also for errors raised at once)
-  if (typeof IDBObjectStore !== 'undefined') {
-    const put = IDBObjectStore.prototype.put;
-    IDBObjectStore.prototype.put = function (value) {
-      try { return put.apply(this, arguments); }
-      catch (err) { if (typeof Blob !== 'undefined' && value instanceof Blob) say('Save error: ' + (err && err.name)); throw err; }
-    };
-  }
-
-  /* ---------- 3) photos: one per place, light ---------- */
-  const DB = 'ClockPhotoDB', STORE = 'photos';
-  const KINDS = {
-    table: { style: 'global-photo-style',       input: 'table-bg-file', clear: 'clear-table-bg-file', name: 'table-bg-name', legacy: 'saved-photo-css',       maxSide: 1920 },
-    clock: { style: 'global-clock-photo-style', input: 'clk-bg-file',   clear: 'clear-clk-bg-file',   name: 'clk-bg-name',   legacy: 'saved-clock-photo-css', maxSide: 1000 }
-  };
-  const CSS = {
-    table: u =>
-      '#grid-main, .grid-content, .scroller, .timetable-grid { background-image: url(' + u + ') !important; background-size: 100% auto !important; background-position: center !important; background-repeat: no-repeat !important; }\n' +
-      '.day-column:not(.today-col), .day-column:not(.today-col) .cell, #hours-sidebar .cell { background: transparent !important; background-color: transparent !important; }\n' +
-      '#hours-sidebar, #hours-sidebar .cell { background: var(--table-bg) !important; background-color: var(--table-bg) !important; }',
-    clock: u =>
-      '#face:not(.clock-blink-active):not([style*="opacity"]) { background-image: url(' + u + ') !important; background-size: cover !important; background-position: center !important; background-repeat: no-repeat !important; }'
-  };
-  const lsKey = k => 'td-photo-' + k;
-
-  function idb(mode, fn) {
+  function openDB(name, store) {
     return new Promise((resolve, reject) => {
-      const open = indexedDB.open(DB, 1);
-      open.onupgradeneeded = () => open.result.createObjectStore(STORE);
-      open.onerror = () => reject(open.error);
-      open.onsuccess = () => {
-        const db = open.result;
-        const tx = db.transaction(STORE, mode);
-        const req = fn(tx.objectStore(STORE));
-        tx.oncomplete = () => { db.close(); resolve(req && req.result); };
-        tx.onerror = tx.onabort = () => { db.close(); reject(tx.error); };
+      const req = indexedDB.open(name, 1);
+
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains(store)) {
+          db.createObjectStore(store);
+        }
       };
+
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error);
     });
   }
-  const putPhoto = (k, blob) => idb('readwrite', s => s.put(blob, k));
-  const getPhoto = k => idb('readonly', s => s.get(k));
-  const delPhoto = k => idb('readwrite', s => s.delete(k));
-  const toDataUrl = b => new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = () => rej(r.error); r.readAsDataURL(b); });
 
-  async function shrink(file, maxSide, quality) {
-    const bmp = await createImageBitmap(file);
-    const k = Math.min(1, maxSide / Math.max(bmp.width, bmp.height));
-    const w = Math.max(1, Math.round(bmp.width * k)), h = Math.max(1, Math.round(bmp.height * k));
-    const c = document.createElement('canvas');
-    c.width = w; c.height = h;
-    const x = c.getContext('2d');
-    x.fillStyle = '#fff'; x.fillRect(0, 0, w, h);
-    x.drawImage(bmp, 0, 0, w, h);
-    if (bmp.close) bmp.close();
-    const blob = await new Promise(r => c.toBlob(r, 'image/jpeg', quality));
-    c.width = c.height = 0;
-    if (!blob) throw new Error('image');
+  function saveDB(db, store, key, value) {
+    return new Promise((resolve, reject) => {
+      let tx;
+      try {
+        tx = db.transaction(store, 'readwrite');
+        tx.objectStore(store).put(value, key);
+      } catch (e) {
+        reject(e);
+        return;
+      }
+      tx.oncomplete = () => resolve();
+      tx.onerror = tx.onabort = () => reject(tx.error);
+    });
+  }
+
+  function getDB(db, store, key) {
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(store, 'readonly');
+      const req = tx.objectStore(store).get(key);
+      req.onsuccess = () => resolve(req.result || null);
+      req.onerror = () => reject(req.error);
+    });
+  }
+
+  function deleteDB(db, store, key) {
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(store, 'readwrite');
+      tx.objectStore(store).delete(key);
+      tx.oncomplete = resolve;
+      tx.onerror = tx.onabort = () => reject(tx.error);
+    });
+  }
+
+  function readBuffer(file) {
+    return new Promise((resolve, reject) => {
+      const r = new FileReader();
+      r.onload = () => resolve(r.result);
+      r.onerror = () => reject(r.error);
+      r.readAsArrayBuffer(file);
+    });
+  }
+
+  function makeBlob(buffer, type) {
+    return new Blob([buffer], { type: type || 'application/octet-stream' });
+  }
+
+  function makeFile(blob, name) {
+    try {
+      return new File([blob], name, {
+        type: blob.type,
+        lastModified: Date.now()
+      });
+    } catch (_) {
+      try {
+        Object.defineProperty(blob, 'name', { value: name });
+      } catch (_) {}
+      return blob;
+    }
+  }
+
+  // ---------- PHOTOS ----------
+
+  const PHOTO_DB = 'ClockPhotoDB';
+  const PHOTO_STORE = 'photos';
+
+  const PHOTO = {
+    table: {
+      input: 'table-bg-file',
+      clear: 'clear-table-bg-file',
+      label: 'table-bg-name',
+      style: 'global-photo-style',
+      legacy: 'saved-photo-css',
+      max: 1920
+    },
+    clock: {
+      input: 'clk-bg-file',
+      clear: 'clear-clk-bg-file',
+      label: 'clk-bg-name',
+      style: 'global-clock-photo-style',
+      legacy: 'saved-clock-photo-css',
+      max: 1000
+    }
+  };
+
+  const photoURLs = {};
+
+  function imageFromFile(file) {
+    return new Promise((resolve, reject) => {
+      const url = URL.createObjectURL(file);
+      const img = new Image();
+
+      img.onload = () => {
+        URL.revokeObjectURL(url);
+        resolve(img);
+      };
+      img.onerror = () => {
+        URL.revokeObjectURL(url);
+        reject(new Error('Image cannot be opened'));
+      };
+      img.src = url;
+    });
+  }
+
+  async function preparePhoto(file, maxSide) {
+    const img = await imageFromFile(file);
+    const scale = Math.min(1, maxSide / Math.max(img.width, img.height));
+    const w = Math.max(1, Math.round(img.width * scale));
+    const h = Math.max(1, Math.round(img.height * scale));
+
+    const canvas = document.createElement('canvas');
+    canvas.width = w;
+    canvas.height = h;
+
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('Canvas unavailable');
+
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, w, h);
+    ctx.drawImage(img, 0, 0, w, h);
+
+    const blob = await new Promise((resolve, reject) => {
+      if (canvas.toBlob) {
+        canvas.toBlob(b => b ? resolve(b) : reject(new Error('Image conversion failed')),
+          'image/jpeg', 0.82);
+      } else {
+        try {
+          const data = canvas.toDataURL('image/jpeg', 0.82);
+          const parts = data.split(',');
+          const binary = atob(parts[1]);
+          const bytes = new Uint8Array(binary.length);
+          for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+          resolve(new Blob([bytes], { type: 'image/jpeg' }));
+        } catch (e) {
+          reject(e);
+        }
+      }
+    });
+
+    canvas.width = canvas.height = 0;
     return blob;
   }
 
-  const urls = {};
-  function show(kind, blob) {
-    if (urls[kind]) URL.revokeObjectURL(urls[kind]);
-    urls[kind] = URL.createObjectURL(blob);
-    let s = document.getElementById(KINDS[kind].style);
-    if (!s) { s = document.createElement('style'); s.id = KINDS[kind].style; document.head.appendChild(s); }
-    s.textContent = CSS[kind](urls[kind]);
-  }
-  const forgetOldText = kind => {
-    const f = () => { try { localStorage.removeItem(KINDS[kind].legacy); } catch (_) {} };
-    f(); setTimeout(f, 100);
-  };
-
-  async function restore(kind) {
-    try {
-      let blob = null;
-      try { blob = await getPhoto(kind); } catch (_) {}
-      if (!blob) {
-        const mine = localStorage.getItem(lsKey(kind));
-        if (mine) blob = await (await fetch(mine)).blob();
-      }
-      if (!blob) {                                                 // photo saved by an older version of the app
-        const old = localStorage.getItem(KINDS[kind].legacy) || '';
-        const m = /url\(\s*["']?(data:[^"')]+)["']?\s*\)/.exec(old);
-        if (m) { blob = await shrink(await (await fetch(m[1])).blob(), KINDS[kind].maxSide, 0.8); try { await putPhoto(kind, blob); } catch (_) {} }
-      }
-      if (blob) { show(kind, blob); forgetOldText(kind); }
-    } catch (e) { console.warn('Files v4 (' + kind + '):', e); }
-  }
-
-  window.addEventListener('change', async e => {
-    const t = e.target;
-    const kind = t && (t.id === KINDS.table.input ? 'table' : t.id === KINDS.clock.input ? 'clock' : null);
-    if (!kind) return;
-    e.stopImmediatePropagation();
-    const f = t.files && t.files[0];
-    if (!f) return;
-    const label = document.getElementById(KINDS[kind].name);
-    if (label) label.textContent = f.name;
-    try { await readable(f); } catch (_) { say(T.unread); askStorage(); return; }
-    let blob;
-    try { blob = await shrink(f, KINDS[kind].maxSide, 0.8); }
-    catch (err) { say(T.nosave + (err && err.name ? err.name : err)); return; }
-    try { await putPhoto(kind, blob); try { localStorage.removeItem(lsKey(kind)); } catch (_) {} }
-    catch (_) {                                                    // app storage refused: keep a small copy in phone memory
-      try {
-        let small = blob, url = await toDataUrl(small);
-        if (url.length > 1500000) { small = await shrink(blob, 1100, 0.65); url = await toDataUrl(small); }
-        localStorage.setItem(lsKey(kind), url);
-        blob = small;
-      } catch (err2) { say(T.nosave + (err2 && err2.name ? err2.name : err2)); return; }
+  function photoCSS(kind, url) {
+    if (kind === 'table') {
+      return `
+        #grid-main, .grid-content, .scroller, .timetable-grid {
+          background-image:url("${url}") !important;
+          background-size:100% auto !important;
+          background-position:center !important;
+          background-repeat:no-repeat !important;
+        }
+        .day-column:not(.today-col),
+        .day-column:not(.today-col) .cell,
+        #hours-sidebar .cell {
+          background:transparent !important;
+          background-color:transparent !important;
+        }
+        #hours-sidebar, #hours-sidebar .cell {
+          background:var(--table-bg) !important;
+        }
+      `;
     }
-    show(kind, blob);
-    forgetOldText(kind);
+
+    return `
+      #face:not(.clock-blink-active):not([style*="opacity"]) {
+        background-image:url("${url}") !important;
+        background-size:cover !important;
+        background-position:center !important;
+        background-repeat:no-repeat !important;
+      }
+    `;
+  }
+
+  function showPhoto(kind, blob) {
+    if (photoURLs[kind]) URL.revokeObjectURL(photoURLs[kind]);
+
+    const url = URL.createObjectURL(blob);
+    photoURLs[kind] = url;
+
+    const cfg = PHOTO[kind];
+    let style = document.getElementById(cfg.style);
+
+    if (!style) {
+      style = document.createElement('style');
+      style.id = cfg.style;
+      document.head.appendChild(style);
+    }
+
+    style.textContent = photoCSS(kind, url);
+  }
+
+  async function restorePhoto(kind) {
+    try {
+      const cfg = PHOTO[kind];
+      const db = await openDB(PHOTO_DB, PHOTO_STORE);
+      let blob = await getDB(db, PHOTO_STORE, kind);
+      db.close();
+
+      if (!blob) return;
+
+      showPhoto(kind, blob);
+
+      const label = document.getElementById(cfg.label);
+      if (label && !label.textContent) label.textContent = 'Saved photo';
+    } catch (e) {
+      console.error('Photo restore:', kind, e);
+    }
+  }
+
+  async function savePhoto(kind, input) {
+    const cfg = PHOTO[kind];
+    const file = input.files && input.files[0];
+    if (!file) return;
+
+    try {
+      const blob = await preparePhoto(file, cfg.max);
+      const db = await openDB(PHOTO_DB, PHOTO_STORE);
+      await saveDB(db, PHOTO_STORE, kind, blob);
+      db.close();
+
+      showPhoto(kind, blob);
+
+      const label = document.getElementById(cfg.label);
+      if (label) label.textContent = file.name;
+
+      try { localStorage.removeItem(cfg.legacy); } catch (_) {}
+
+    } catch (e) {
+      console.error('Photo save:', e);
+      say('Photo could not be saved: ' + (e.message || e));
+    }
+  }
+
+  // ---------- MP3 FILES ----------
+
+  function melodyConfig(id) {
+    if (id === 'db-file') {
+      return {
+        db: 'AlarmFileDB', store: 'mp3_store', key: 'track',
+        label: 'db-msg', nameKey: 'alarm1-filename'
+      };
+    }
+
+    if (id === 'db2-file') {
+      return {
+        db: 'Alarm2FileDB', store: 'mp3_store2', key: 'track2',
+        label: 'db2-msg', nameKey: 'alarm2-filename'
+      };
+    }
+
+    if (id === 'pas-file') {
+      return {
+        db: 'PlannerAlarmDB', store: 'mp3', key: 'track',
+        label: 'pas-msg', nameKey: 'pas-filename'
+      };
+    }
+
+    const match = /^db(\d+)-file$/.exec(id);
+    if (match) {
+      const n = Number(match[1]);
+      return {
+        db: 'Alarm' + n + 'FileDB',
+        store: 'mp3_store' + n,
+        key: 'track' + n,
+        label: 'db' + n + '-msg',
+        nameKey: 'alarm' + n + '-filename'
+      };
+    }
+
+    return null;
+  }
+
+  async function saveMelody(input, cfg, originalHandler) {
+    const file = input.files && input.files[0];
+    if (!file) return;
+
+    try {
+      // Android content-provider File -> ordinary Blob.
+      const buffer = await readBuffer(file);
+      const blob = makeBlob(buffer, file.type || 'audio/mpeg');
+
+      // Give the original app handler a safe Blob/File.
+      const safeFile = makeFile(blob, file.name || 'melody.mp3');
+
+      if (originalHandler) {
+        originalHandler.call(input, {
+          target: { files: [safeFile] }
+        });
+      } else {
+        const db = await openDB(cfg.db, cfg.store);
+        await saveDB(db, cfg.store, cfg.key, blob);
+        db.close();
+      }
+
+      // Verify that the file really reached IndexedDB.
+      const dbCheck = await openDB(cfg.db, cfg.store);
+      const saved = await getDB(dbCheck, cfg.store, cfg.key);
+      dbCheck.close();
+
+      if (!saved) throw new Error('IndexedDB did not retain the MP3');
+
+      const label = document.getElementById(cfg.label);
+      const name = '✅ ' + (file.name || 'melody.mp3');
+
+      if (label) label.textContent = name;
+      try { localStorage.setItem(cfg.nameKey, name); } catch (_) {}
+
+    } catch (e) {
+      console.error('MP3 save:', cfg.db, e);
+      say('MP3 could not be saved: ' + (e.message || e));
+    }
+  }
+
+  // ---------- ONE FILE INPUT HANDLER ----------
+
+  document.addEventListener('change', e => {
+    const input = e.target;
+    if (!input || input.tagName !== 'INPUT' || input.type !== 'file') return;
+
+    // Photo selection
+    const photoKind = Object.keys(PHOTO).find(k => PHOTO[k].input === input.id);
+    if (photoKind) {
+      e.stopImmediatePropagation();
+      savePhoto(photoKind, input);
+      return;
+    }
+
+    // Melody selection
+    const cfg = melodyConfig(input.id);
+    if (!cfg) return;
+
+    e.stopImmediatePropagation();
+
+    const originalHandler = input.onchange;
+    saveMelody(input, cfg, originalHandler);
   }, true);
 
-  function wireClear() {
-    Object.keys(KINDS).forEach(kind => {
-      const b = document.getElementById(KINDS[kind].clear);
-      if (!b) return;
-      b.addEventListener('click', () => {
-        delPhoto(kind).catch(() => {});
-        try { localStorage.removeItem(lsKey(kind)); } catch (_) {}
-        if (urls[kind]) { URL.revokeObjectURL(urls[kind]); delete urls[kind]; }
-        forgetOldText(kind);
+  // ---------- CLEAR PHOTO BUTTONS ----------
+
+  function wirePhotoClear() {
+    Object.keys(PHOTO).forEach(kind => {
+      const cfg = PHOTO[kind];
+      const button = document.getElementById(cfg.clear);
+      if (!button || button.dataset.tdV5Clear) return;
+
+      button.dataset.tdV5Clear = '1';
+
+      button.addEventListener('click', async () => {
+        try {
+          const db = await openDB(PHOTO_DB, PHOTO_STORE);
+          await deleteDB(db, PHOTO_STORE, kind);
+          db.close();
+        } catch (e) {
+          console.warn('Photo delete:', e);
+        }
+
+        if (photoURLs[kind]) {
+          URL.revokeObjectURL(photoURLs[kind]);
+          delete photoURLs[kind];
+        }
+
+        const style = document.getElementById(cfg.style);
+        if (style) style.remove();
+
+        const label = document.getElementById(cfg.label);
+        if (label) label.textContent = '';
+
+        try { localStorage.removeItem(cfg.legacy); } catch (_) {}
       });
     });
   }
-  function start() { wireClear(); Object.keys(KINDS).forEach(restore); }
-  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start);
-  else start();
-  window.addEventListener('pagehide', () => Object.keys(KINDS).forEach(k => { try { localStorage.removeItem(KINDS[k].legacy); } catch (_) {} }));
+
+  function start() {
+    wirePhotoClear();
+    restorePhoto('table');
+    restorePhoto('clock');
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', start, { once: true });
+  } else {
+    start();
+  }
+
 })();
-/* ===== END FILES v4 ================================================================= */
+/* ===== END FILES v5 ===== */
 
 
 /* ===== START RESET ALL DATA ============================================================
@@ -2903,82 +3135,114 @@ document.addEventListener("DOMContentLoaded", () => {
 
 
 
-/* ===== START BLOCK 4: DIRECT PHONE DOWNLOAD FOLDER EXPORT/IMPORT (SAFE TO DELETE) ===== */
+
+/* ===== ANDROID EXPORT/IMPORT FIX v2 ===== */
 (() => {
   'use strict';
-  if (window.tdAndroidDirectFile) return;
-  window.tdAndroidDirectFile = true;
+  if (window.tdAndroidDirectFileV2) return;
+  window.tdAndroidDirectFileV2 = true;
 
-  // 1) Make phone file picker show .json files from PC (Android hides .json if accept=".json")
-  const patchFilePicker = () => {
-    const inp = document.getElementById('td-xfer-file');
-    if (inp) inp.setAttribute('accept', '*/*');
-  };
-  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', () => setTimeout(patchFilePicker, 800));
-  else setTimeout(patchFilePicker, 800);
+  if (!Blob.prototype.text) {
+    Blob.prototype.text = function() {
+      return new Promise((resolve, reject) => {
+        const r = new FileReader();
+        r.onload = () => resolve(r.result);
+        r.onerror = () => reject(r.error);
+        r.readAsText(this);
+      });
+    };
+  }
 
-  // 2) Intercept Export on Android to write directly to Phone/Download/
-  document.addEventListener('click', async (e) => {
-    const btn = e.target.closest('#td-xfer-export');
-    if (!btn || !/Android/i.test(navigator.userAgent)) return;
+  const android = /Android/i.test(navigator.userAgent);
 
-    const fs = window.Capacitor?.Plugins?.Filesystem;
-    if (!fs) return; // fallback to default if plugin missing
+  document.addEventListener('click', async e => {
+    const target = e.target;
+    if (!target || !target.closest) return;
 
-    e.stopImmediatePropagation();
+    // Make Android's import picker show JSON files
+    if (target.closest('#td-xfer-import')) {
+      const inp = document.getElementById('td-xfer-file');
+      if (inp) inp.accept = '*/*';
+      return;
+    }
+
+    const btn = target.closest('#td-xfer-export');
+    if (!btn || !android) return;
+
     e.preventDefault();
+    e.stopImmediatePropagation();
 
     const status = document.getElementById('td-xfer-status');
     const now = new Date();
-    const pad = (n) => String(n).padStart(2, '0');
-    const fileName = `clock-data-${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}_${pad(now.getHours())}-${pad(now.getMinutes())}.json`;
-
-    // Build identical JSON format used by PC app
-    const SKIP = /^(td-sync-|alarm\d*-(v|snz|abs-start|start-moment|triggered-moment)$|alarm-in$|w_left$|w_top$|eco_mode_active$|td-android-)/;
-    const keys = {};
-    for (let i = 0; i < localStorage.length; i++) {
-      const k = localStorage.key(i);
-      if (SKIP.test(k)) continue;
-      const v = localStorage.getItem(k);
-      if (v != null && (v.length <= 300000 || /^(calendar_notes|calendar_planner)$/.test(k))) {
-        keys[k] = { v, t: Date.now() };
-      }
-    }
-    const jsonStr = JSON.stringify({ app: 'clock-data', v: 1, exported: now.toISOString(), keys });
+    const pad = n => String(n).padStart(2, '0');
+    const filename =
+      `clock-data-${now.getFullYear()}-${pad(now.getMonth()+1)}-${pad(now.getDate())}_${pad(now.getHours())}-${pad(now.getMinutes())}.json`;
 
     try {
-      // Request storage permission if needed on older Android (ZTE Blade L8)
-      if (fs.requestPermissions) {
-        try { await fs.requestPermissions(); } catch (_) {}
+      const cap = window.Capacitor;
+      if (!cap || !cap.isNativePlatform || !cap.isNativePlatform()) {
+        throw new Error('Capacitor native Filesystem is unavailable');
       }
 
-      // Write directly to public Download folder
-      await fs.writeFile({
-        path: 'Download/' + fileName,
-        data: jsonStr,
-        directory: 'EXTERNAL_STORAGE',
-        encoding: 'utf8',
+      const { Filesystem, Directory, Encoding } =
+        await import('@capacitor/filesystem');
+
+      const SKIP = [
+        /^td-sync-/,
+        /^alarm\d*-(v|snz|abs-start|start-moment|triggered-moment)$/,
+        /^alarm-in$/,
+        /^(w_left|w_top)$/,
+        /^eco_mode_active$/
+      ];
+
+      const always = /^(calendar_notes|calendar_planner)$/;
+      const lw = JSON.parse(localStorage.getItem('td-sync-lw') || '{}');
+      const values = {};
+      const keys = {};
+
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        if (SKIP.some(r => r.test(k))) continue;
+
+        const v = localStorage.getItem(k);
+        if (v == null || (v.length > 300000 && !always.test(k))) continue;
+
+        values[k] = v;
+        keys[k] = { v, t: lw[k] || now.getTime() };
+      }
+
+      const json = JSON.stringify({
+        app: 'clock-data',
+        v: 1,
+        exported: now.toISOString(),
+        keys
+      });
+
+      if (Filesystem.requestPermissions) {
+        try { await Filesystem.requestPermissions(); } catch (_) {}
+      }
+
+      await Filesystem.writeFile({
+        path: 'Download/' + filename,
+        data: json,
+        directory: Directory.ExternalStorage,
+        encoding: Encoding.UTF8,
         recursive: true
       });
 
-      if (status) status.textContent = 'Saved to Download/' + fileName;
+      localStorage.setItem('td-sync-base', JSON.stringify(values));
+
+      if (status) status.textContent = 'Saved to Download/' + filename;
+
     } catch (err) {
-      // Fallback to Documents folder if Android restricts root EXTERNAL_STORAGE
-      try {
-        await fs.writeFile({
-          path: fileName,
-          data: jsonStr,
-          directory: 'DOCUMENTS',
-          encoding: 'utf8'
-        });
-        if (status) status.textContent = 'Saved to Documents/' + fileName;
-      } catch (err2) {
-        if (status) status.textContent = 'Export error: ' + (err2.message || err2);
+      if (status) {
+        status.textContent = 'Export failed: ' + (err.message || err);
       }
     }
   }, true);
 })();
-/* ===== END BLOCK 4 ===== */
+/* ===== END ANDROID EXPORT/IMPORT FIX v2 ===== */
+
 
 /* ===== START BLOCK 5: PHONE WIDGET TOUCH-TO-FRONT PRIORITY (SAFE TO DELETE) ===== */
 (() => {
