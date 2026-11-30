@@ -1,3 +1,4 @@
+@'
 name: Build APK
 on: [workflow_dispatch]
 jobs:
@@ -11,24 +12,22 @@ jobs:
         with: { node-version: 20 }
       - uses: actions/setup-java@v4
         with: { distribution: temurin, java-version: 17 }
+      - uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: debug-keystore-v1
       - run: |
+          rm -rf android capacitor.config.ts capacitor.config.json
           npm install
           npm run build
+          grep -rl tdPhoneFixes dist || (echo "NEW CODE IS NOT IN dist - add the phone block to src/app.js" && exit 1)
           npm i --no-save @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6
-          npx cap init "Clock" com.gchgch.clock --web-dir dist
+          echo '{"appId":"com.gchgch.clock","appName":"Clock","webDir":"dist","android":{"zoomEnabled":true}}' > capacitor.config.json
           npx cap add android
-          python3 - << 'EOF'
-          import glob
-          for p in glob.glob("android/app/src/main/java/**/MainActivity.java", recursive=True):
-              s = open(p).read()
-              hook = "\n    @Override\n    public void onStart() {\n        super.onStart();\n        android.webkit.WebSettings ws = this.bridge.getWebView().getSettings();\n        ws.setSupportZoom(true);\n        ws.setBuiltInZoomControls(true);\n        ws.setDisplayZoomControls(false);\n    }\n}\n"
-              open(p, "w").write(s[::-1].replace("}", hook[::-1], 1)[::-1])
-          m = "android/app/src/main/AndroidManifest.xml"
-          ms = open(m).read().replace('android:windowSoftInputMode="adjustResize"', '')
-          ms = ms.replace("<activity", '<activity android:windowSoftInputMode="adjustResize"', 1)
-          open(m, "w").write(ms)
-          EOF
+          grep -q windowSoftInputMode android/app/src/main/AndroidManifest.xml || sed -i 's/<activity /<activity android:windowSoftInputMode="adjustResize" /' android/app/src/main/AndroidManifest.xml
           npx cap sync android
       - run: cd android && chmod +x gradlew && ./gradlew assembleDebug
       - uses: actions/upload-artifact@v4
         with: { name: clock-apk, path: android/app/build/outputs/apk/debug/app-debug.apk }
+'@ | Set-Content -Path .github\workflows\apk.yml -Encoding utf8
+Remove-Item -Recurse -Force android,capacitor.config.ts -ErrorAction SilentlyContinue
