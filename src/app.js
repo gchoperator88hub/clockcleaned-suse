@@ -2848,54 +2848,220 @@ document.addEventListener("DOMContentLoaded", () => {
   }
 })();
 
-/* ===== BLOCK 3: ANDROID FILE-TO-BLOB STORAGE FIX ===== */
+/* ===== START BLOCK 3: ANDROID PHOTO & MP3 FIX (SAFE TO DELETE) ===== */
 (() => {
   'use strict';
-  if (window.tdAndroidBlobFix) return;
-  window.tdAndroidBlobFix = true;
+  if (window.tdAndroidMediaFix) return;
+  window.tdAndroidMediaFix = true;
 
-  if (typeof IDBObjectStore !== 'undefined') {
-    const origPut = IDBObjectStore.prototype.put;
-    IDBObjectStore.prototype.put = function (val, key) {
-      if (val instanceof File || (val instanceof Blob && val.name)) {
-        const store = this;
-        const db = store.transaction.db;
-        const storeName = store.name;
-        const type = val.type || 'application/octet-stream';
+  const DB_NAME = 'AndroidMediaStore';
+  const STORE = 'media';
 
-        val.arrayBuffer().then((buf) => {
-          const cleanBlob = new Blob([buf], { type });
-          const tx = db.transaction(storeName, 'readwrite');
-          tx.objectStore(storeName).put(cleanBlob, key);
-        }).catch(() => {});
-
-        // Return a dummy request object so existing .onsuccess / .oncomplete listeners still fire
-        const dummyReq = {};
-        setTimeout(() => {
-          if (typeof dummyReq.onsuccess === 'function') dummyReq.onsuccess({ target: dummyReq });
-          if (store.transaction && typeof store.transaction.oncomplete === 'function') {
-            store.transaction.oncomplete();
-          }
-        }, 150);
-        return dummyReq;
-      }
-      return origPut.apply(this, arguments);
-    };
+  function idb(mode, fn) {
+    return new Promise((resolve, reject) => {
+      const req = indexedDB.open(DB_NAME, 1);
+      req.onupgradeneeded = () => req.result.createObjectStore(STORE);
+      req.onerror = () => reject(req.error);
+      req.onsuccess = () => {
+        const db = req.result;
+        const tx = db.transaction(STORE, mode);
+        const op = fn(tx.objectStore(STORE));
+        tx.oncomplete = () => { db.close(); resolve(op && op.result); };
+        tx.onerror = tx.onabort = () => { db.close(); reject(tx.error); };
+      };
+    });
   }
-})();
 
-/* ===== BLOCK 4: ANDROID EXPORT / IMPORT FIX ===== */
+  const saveMedia = (key, dataUrl) => idb('readwrite', (s) => s.put(dataUrl, key));
+  const loadMedia = (key) => idb('readonly', (s) => s.get(key));
+  const delMedia = (key) => idb('readwrite', (s) => s.delete(key));
+
+  const readAsDataURL = (file) => new Promise((res, rej) => {
+    const r = new FileReader();
+    r.onload = () => res(r.result);
+    r.onerror = () => rej(r.error);
+    r.readAsDataURL(file);
+  });
+
+  // 1) Photos: Shrink to screen size and save Data URL in IndexedDB
+  const PHOTO_CFG = {
+    'table-bg-file': {
+      key: 'photo-table',
+      styleId: 'global-photo-style',
+      nameId: 'table-bg-name',
+      clearId: 'clear-table-bg-file',
+      maxW: 1280,
+      css: (u) =>
+        `#grid-main, .grid-content, .scroller, .timetable-grid { background-image: url("${u}") !important; background-size: 100% auto !important; background-position: center !important; background-repeat: no-repeat !important; }\n` +
+        `.day-column:not(.today-col), .day-column:not(.today-col) .cell { background: transparent !important; background-color: transparent !important; }\n` +
+        `#hours-sidebar, #hours-sidebar .cell { background: var(--table-bg) !important; background-color: var(--table-bg) !important; }`
+    },
+    'clk-bg-file': {
+      key: 'photo-clock',
+      styleId: 'global-clock-photo-style',
+      nameId: 'clk-bg-name',
+      clearId: 'clear-clk-bg-file',
+      maxW: 800,
+      css: (u) =>
+        `#face:not(.clock-blink-active):not([style*="opacity"]) { background-image: url("${u}") !important; background-size: cover !important; background-position: center !important; background-repeat: no-repeat !important; }`
+    }
+  };
+
+  function applyPhoto(cfg, dataUrl) {
+    let s = document.getElementById(cfg.styleId);
+    if (!s) {
+      s = document.createElement('style');
+      s.id = cfg.styleId;
+      document.head.appendChild(s);
+    }
+    s.textContent = cfg.css(dataUrl);
+  }
+
+  function shrinkPhoto(file, maxW) {
+    return new Promise((resolve) => {
+      readAsDataURL(file).then((rawUrl) => {
+        const img = new Image();
+        img.onload = () => {
+          const scale = Math.min(1, maxW / Math.max(img.width, img.height));
+          const c = document.createElement('canvas');
+          c.width = Math.round(img.width * scale);
+          c.height = Math.round(img.height * scale);
+          c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+          resolve(c.toDataURL('image/jpeg', 0.8));
+        };
+        img.onerror = () => resolve(rawUrl);
+        img.src = rawUrl;
+      }).catch(() => resolve(null));
+    });
+  }
+
+  // Cache loaded MP3 Data URLs in memory so playback is instant with 0% CPU
+  const mp3Cache = {};
+
+  async function restoreAll() {
+    for (const cfg of Object.values(PHOTO_CFG)) {
+      const url = await loadMedia(cfg.key).catch(() => null);
+      if (url) applyPhoto(cfg, url);
+    }
+    for (const k of ['mp3-alarm1', 'mp3-alarm2', 'mp3-events']) {
+      const url = await loadMedia(k).catch(() => null);
+      if (url) mp3Cache[k] = url;
+    }
+    for (let i = 3; i <= 20; i++) {
+      const url = await loadMedia('mp3-alarm' + i).catch(() => null);
+      if (url) mp3Cache['mp3-alarm' + i] = url;
+    }
+  }
+
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', restoreAll);
+  else restoreAll();
+
+  // Intercept file selection from phone storage
+  window.addEventListener('change', async (e) => {
+    const inp = e.target;
+    if (!inp || inp.type !== 'file') return;
+
+    // A) Photos
+    const pCfg = PHOTO_CFG[inp.id];
+    if (pCfg) {
+      e.stopImmediatePropagation();
+      const f = inp.files && inp.files[0];
+      if (!f) return;
+      const lbl = document.getElementById(pCfg.nameId);
+      if (lbl) lbl.textContent = f.name;
+      const dataUrl = await shrinkPhoto(f, pCfg.maxW);
+      if (dataUrl) {
+        await saveMedia(pCfg.key, dataUrl).catch(() => {});
+        applyPhoto(pCfg, dataUrl);
+      }
+      return;
+    }
+
+    // B) MP3 files from phone
+    if (inp.id === 'pas-file' || /^db\d*-file$/.test(inp.id)) {
+      e.stopImmediatePropagation();
+      const f = inp.files && inp.files[0];
+      if (!f) return;
+      try {
+        const dataUrl = await readAsDataURL(f);
+        if (inp.id === 'pas-file') {
+          await saveMedia('mp3-events', dataUrl);
+          mp3Cache['mp3-events'] = dataUrl;
+          localStorage.setItem('pas-filename', ' ' + f.name);
+          const m = document.getElementById('pas-msg');
+          if (m) m.textContent = ' ' + f.name;
+        } else {
+          const idx = inp.id === 'db-file' ? '1' : inp.id.replace(/\D/g, '');
+          await saveMedia('mp3-alarm' + idx, dataUrl);
+          mp3Cache['mp3-alarm' + idx] = dataUrl;
+          localStorage.setItem('alarm' + idx + '-filename', ' ' + f.name);
+          const m = document.getElementById(idx === '1' ? 'db-msg' : `db${idx}-msg`);
+          if (m) m.textContent = ' ' + f.name;
+        }
+      } catch (err) {
+        alert('Error saving MP3: ' + err);
+      }
+    }
+  }, true);
+
+  // Clear photo buttons
+  document.addEventListener('click', (e) => {
+    const id = e.target && e.target.id;
+    Object.values(PHOTO_CFG).forEach((cfg) => {
+      if (id === cfg.clearId) {
+        delMedia(cfg.key).catch(() => {});
+        document.getElementById(cfg.styleId)?.remove();
+      }
+    });
+  }, true);
+
+  // Inject saved MP3 Data URLs when any alarm or event plays
+  const origPlay = HTMLAudioElement.prototype.play;
+  HTMLAudioElement.prototype.play = function (...args) {
+    try {
+      if (this === window.globalAlarmAudio) {
+        if (mp3Cache['mp3-alarm1'] && document.getElementById('audio-source-mode')?.value === 'base64') {
+          if (this.src !== mp3Cache['mp3-alarm1']) this.src = mp3Cache['mp3-alarm1'];
+        }
+      } else if (this === window.audio2) {
+        if (mp3Cache['mp3-alarm2'] && this.src !== mp3Cache['mp3-alarm2']) this.src = mp3Cache['mp3-alarm2'];
+      } else {
+        for (let i = 3; i <= 20; i++) {
+          if (this === window[`audio${i}`] && mp3Cache['mp3-alarm' + i]) {
+            if (this.src !== mp3Cache['mp3-alarm' + i]) this.src = mp3Cache['mp3-alarm' + i];
+          }
+        }
+        if (mp3Cache['mp3-events'] && this.loop && this !== window.globalAlarmAudio && this !== window.audio2 && !this.src.startsWith('data:')) {
+          this.src = mp3Cache['mp3-events'];
+        }
+      }
+    } catch (_) {}
+    return origPlay.apply(this, args);
+  };
+})();
+/* ===== END BLOCK 3 ===== */
+
+/* ===== START BLOCK 4: DIRECT PHONE DOWNLOAD FOLDER EXPORT/IMPORT (SAFE TO DELETE) ===== */
 (() => {
   'use strict';
-  if (window.tdAndroidExportFix) return;
-  window.tdAndroidExportFix = true;
+  if (window.tdAndroidDirectFile) return;
+  window.tdAndroidDirectFile = true;
 
+  // 1) Make phone file picker show .json files from PC (Android hides .json if accept=".json")
+  const patchFilePicker = () => {
+    const inp = document.getElementById('td-xfer-file');
+    if (inp) inp.setAttribute('accept', '*/*');
+  };
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', () => setTimeout(patchFilePicker, 800));
+  else setTimeout(patchFilePicker, 800);
+
+  // 2) Intercept Export on Android to write directly to Phone/Download/
   document.addEventListener('click', async (e) => {
     const btn = e.target.closest('#td-xfer-export');
-    if (!btn) return;
+    if (!btn || !/Android/i.test(navigator.userAgent)) return;
 
-    // Only intercept inside Android WebView
-    if (!/Android/i.test(navigator.userAgent)) return;
+    const fs = window.Capacitor?.Plugins?.Filesystem;
+    if (!fs) return; // fallback to default if plugin missing
 
     e.stopImmediatePropagation();
     e.preventDefault();
@@ -2905,35 +3071,67 @@ document.addEventListener("DOMContentLoaded", () => {
     const pad = (n) => String(n).padStart(2, '0');
     const fileName = `clock-data-${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}_${pad(now.getHours())}-${pad(now.getMinutes())}.json`;
 
+    // Build identical JSON format used by PC app
+    const SKIP = /^(td-sync-|alarm\d*-(v|snz|abs-start|start-moment|triggered-moment)$|alarm-in$|w_left$|w_top$|eco_mode_active$|td-android-)/;
     const keys = {};
     for (let i = 0; i < localStorage.length; i++) {
       const k = localStorage.key(i);
-      if (/^(td-sync-|alarm\d*-(v|snz|abs-start|start-moment|triggered-moment)$|alarm-in$|w_left$|w_top$|eco_mode_active$)/.test(k)) continue;
+      if (SKIP.test(k)) continue;
       const v = localStorage.getItem(k);
-      if (v && (v.length <= 300000 || /^(calendar_notes|calendar_planner)$/.test(k))) {
+      if (v != null && (v.length <= 300000 || /^(calendar_notes|calendar_planner)$/.test(k))) {
         keys[k] = { v, t: Date.now() };
       }
     }
-
     const jsonStr = JSON.stringify({ app: 'clock-data', v: 1, exported: now.toISOString(), keys });
 
     try {
-      // 1. Try Android Web Share API (lets you save directly to Downloads / Drive / Total Commander)
-      const file = new File([jsonStr], fileName, { type: 'application/json' });
-      if (navigator.canShare && navigator.canShare({ files: [file] })) {
-        await navigator.share({ files: [file], title: fileName });
-        if (status) status.textContent = 'Shared / Saved: ' + fileName;
-        return;
+      // Request storage permission if needed on older Android (ZTE Blade L8)
+      if (fs.requestPermissions) {
+        try { await fs.requestPermissions(); } catch (_) {}
       }
-    } catch (_) {}
 
-    // 2. Fallback: Data URI download (works in older Android WebViews where blob: fails)
-    const a = document.createElement('a');
-    a.href = 'data:application/json;charset=utf-8,' + encodeURIComponent(jsonStr);
-    a.download = fileName;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    if (status) status.textContent = 'Exported: ' + fileName;
+      // Write directly to public Download folder
+      await fs.writeFile({
+        path: 'Download/' + fileName,
+        data: jsonStr,
+        directory: 'EXTERNAL_STORAGE',
+        encoding: 'utf8',
+        recursive: true
+      });
+
+      if (status) status.textContent = 'Saved to Download/' + fileName;
+    } catch (err) {
+      // Fallback to Documents folder if Android restricts root EXTERNAL_STORAGE
+      try {
+        await fs.writeFile({
+          path: fileName,
+          data: jsonStr,
+          directory: 'DOCUMENTS',
+          encoding: 'utf8'
+        });
+        if (status) status.textContent = 'Saved to Documents/' + fileName;
+      } catch (err2) {
+        if (status) status.textContent = 'Export error: ' + (err2.message || err2);
+      }
+    }
   }, true);
 })();
+/* ===== END BLOCK 4 ===== */
+
+/* ===== START BLOCK 5: PHONE WIDGET TOUCH-TO-FRONT PRIORITY (SAFE TO DELETE) ===== */
+(() => {
+  'use strict';
+  if (window.tdPhoneWidgetZ || !/Android/i.test(navigator.userAgent)) return;
+  window.tdPhoneWidgetZ = true;
+
+  let topZ = 1000;
+  const WIDGETS = '#master-widget, #mw-widget, #pl-next';
+
+  document.addEventListener('touchstart', (e) => {
+    const w = e.target && e.target.closest && e.target.closest(WIDGETS);
+    if (w) {
+      w.style.setProperty('z-index', String(++topZ), 'important');
+    }
+  }, { capture: true, passive: true });
+})();
+/* ===== END BLOCK 5 ===== */

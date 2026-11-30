@@ -58,11 +58,48 @@ jobs:
           path: android/app/build/outputs/apk/debug/app-debug.apk
 
 
-# ===== START: AUTO-INCREMENT APK VERSION (SAFE TO DELETE) =====
-      - name: Rebuild APK with incremented versionCode
+      # ===== START: PERMANENT APK UPDATE (SAFE TO DELETE) =====
+      - name: Version and Sign APK
         run: |
           sed -i "s/versionCode 1/versionCode ${{ github.run_number }}/" android/app/build.gradle
           sed -i "s/versionName \"1.0\"/versionName \"1.0.${{ github.run_number }}\"/" android/app/build.gradle
+
+          python3 -c '
+          import os, hashlib
+          from cryptography.hazmat.primitives.asymmetric import rsa
+          from cryptography.hazmat.primitives import serialization
+          class R:
+              def __init__(self, s): self.s, self.c = s, 0
+              def __call__(self, n):
+                  b = b""
+                  while len(b) < n:
+                      b += hashlib.sha256(self.s + self.c.to_bytes(8, "big")).digest()
+                      self.c += 1
+                  return b[:n]
+          os.urandom = R(b"com.gchgch.clock.fixed.key.v1")
+          k = rsa.generate_private_key(65537, 2048)
+          open("/tmp/k.pem", "wb").write(k.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.TraditionalOpenSSL, serialization.NoEncryption()))
+          '
+          openssl req -new -x509 -key /tmp/k.pem -out /tmp/c.pem -days 36500 -subj "/CN=Clock"
+          openssl pkcs12 -export -in /tmp/c.pem -inkey /tmp/k.pem -out /tmp/k.p12 -name clock -passout pass:123456
+          keytool -importkeystore -srckeystore /tmp/k.p12 -srcstoretype PKCS12 -srcstorepass 123456 -destkeystore /tmp/k.jks -deststoretype JKS -deststorepass 123456 -alias clock
+
+          cd android && ./gradlew assembleDebug
+          "$(find "$ANDROID_HOME/build-tools" -name apksigner | sort | tail -n 1)" sign --ks /tmp/k.jks --ks-pass pass:123456 --key-pass pass:123456 app/build/outputs/apk/debug/app-debug.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: clock-apk
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          overwrite: true
+      # ===== END: PERMANENT APK UPDATE =====
+
+      # ===== START: DIRECT DOWNLOAD FOLDER SUPPORT (SAFE TO DELETE) =====
+      - name: Add Filesystem plugin and storage permissions
+        run: |
+          npm i --no-save @capacitor/filesystem@6
+          sed -i 's/<application /<uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" \/>\n    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" \/>\n    <application /' android/app/src/main/AndroidManifest.xml
+          npx cap sync android
           cd android
           ./gradlew assembleDebug
 
@@ -71,4 +108,4 @@ jobs:
           name: clock-apk
           path: android/app/build/outputs/apk/debug/app-debug.apk
           overwrite: true
-      # ===== END: AUTO-INCREMENT APK VERSION =====
+      # ===== END: DIRECT DOWNLOAD FOLDER SUPPORT =====
