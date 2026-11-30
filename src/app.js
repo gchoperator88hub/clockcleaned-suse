@@ -2778,3 +2778,162 @@ document.addEventListener("DOMContentLoaded", () => {
   }
 })();
 /* ===== END PHONE FIXES v3 =========================================================== */
+
+/* ===== BLOCK 2: FLOATING KEYBOARD INPUT BAR ===== */
+(() => {
+  'use strict';
+  if (window.tdKbBar) return;
+  window.tdKbBar = true;
+
+  const bar = document.createElement('div');
+  bar.style.cssText = 'position:fixed;left:0;right:0;z-index:2147483647;display:none;background:#222;padding:6px;box-shadow:0 -2px 10px rgba(0,0,0,.4);box-sizing:border-box;';
+  const inp = document.createElement('input');
+  inp.type = 'text';
+  inp.style.cssText = 'width:100%;font-size:18px;padding:8px 10px;border:none;border-radius:4px;background:#fff;color:#000;box-sizing:border-box;';
+  bar.appendChild(inp);
+
+  const attach = () => (document.body || document.documentElement).appendChild(bar);
+  if (document.body) attach(); else document.addEventListener('DOMContentLoaded', attach);
+
+  let target = null;
+  const positionBar = () => {
+    if (!target || bar.style.display === 'none') return;
+    const vv = window.visualViewport;
+    const bottomOffset = vv ? (window.innerHeight - vv.height - vv.offsetTop) : 0;
+    bar.style.bottom = Math.max(0, bottomOffset) + 'px';
+  };
+
+  document.addEventListener('focusin', (e) => {
+    const el = e.target;
+    if (!el || el === inp) return;
+    if (el.id === 'day-note-text' || el.classList.contains('pl-in') || el.tagName === 'TEXTAREA') {
+      target = el;
+      inp.value = el.value;
+      bar.style.display = 'block';
+      positionBar();
+      setTimeout(() => { inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length); }, 50);
+    }
+  });
+
+  inp.addEventListener('input', () => {
+    if (!target) return;
+    target.value = inp.value;
+    target.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+
+  inp.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      bar.style.display = 'none';
+      if (target) {
+        target.dispatchEvent(new Event('change', { bubbles: true }));
+        target.blur();
+      }
+      target = null;
+    }
+  });
+
+  inp.addEventListener('blur', () => {
+    setTimeout(() => {
+      if (document.activeElement !== inp) {
+        bar.style.display = 'none';
+        target = null;
+      }
+    }, 150);
+  });
+
+  if (window.visualViewport) {
+    window.visualViewport.addEventListener('resize', positionBar);
+    window.visualViewport.addEventListener('scroll', positionBar);
+  }
+})();
+
+/* ===== BLOCK 3: ANDROID FILE-TO-BLOB STORAGE FIX ===== */
+(() => {
+  'use strict';
+  if (window.tdAndroidBlobFix) return;
+  window.tdAndroidBlobFix = true;
+
+  if (typeof IDBObjectStore !== 'undefined') {
+    const origPut = IDBObjectStore.prototype.put;
+    IDBObjectStore.prototype.put = function (val, key) {
+      if (val instanceof File || (val instanceof Blob && val.name)) {
+        const store = this;
+        const db = store.transaction.db;
+        const storeName = store.name;
+        const type = val.type || 'application/octet-stream';
+
+        val.arrayBuffer().then((buf) => {
+          const cleanBlob = new Blob([buf], { type });
+          const tx = db.transaction(storeName, 'readwrite');
+          tx.objectStore(storeName).put(cleanBlob, key);
+        }).catch(() => {});
+
+        // Return a dummy request object so existing .onsuccess / .oncomplete listeners still fire
+        const dummyReq = {};
+        setTimeout(() => {
+          if (typeof dummyReq.onsuccess === 'function') dummyReq.onsuccess({ target: dummyReq });
+          if (store.transaction && typeof store.transaction.oncomplete === 'function') {
+            store.transaction.oncomplete();
+          }
+        }, 150);
+        return dummyReq;
+      }
+      return origPut.apply(this, arguments);
+    };
+  }
+})();
+
+/* ===== BLOCK 4: ANDROID EXPORT / IMPORT FIX ===== */
+(() => {
+  'use strict';
+  if (window.tdAndroidExportFix) return;
+  window.tdAndroidExportFix = true;
+
+  document.addEventListener('click', async (e) => {
+    const btn = e.target.closest('#td-xfer-export');
+    if (!btn) return;
+
+    // Only intercept inside Android WebView
+    if (!/Android/i.test(navigator.userAgent)) return;
+
+    e.stopImmediatePropagation();
+    e.preventDefault();
+
+    const status = document.getElementById('td-xfer-status');
+    const now = new Date();
+    const pad = (n) => String(n).padStart(2, '0');
+    const fileName = `clock-data-${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}_${pad(now.getHours())}-${pad(now.getMinutes())}.json`;
+
+    const keys = {};
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (/^(td-sync-|alarm\d*-(v|snz|abs-start|start-moment|triggered-moment)$|alarm-in$|w_left$|w_top$|eco_mode_active$)/.test(k)) continue;
+      const v = localStorage.getItem(k);
+      if (v && (v.length <= 300000 || /^(calendar_notes|calendar_planner)$/.test(k))) {
+        keys[k] = { v, t: Date.now() };
+      }
+    }
+
+    const jsonStr = JSON.stringify({ app: 'clock-data', v: 1, exported: now.toISOString(), keys });
+
+    try {
+      // 1. Try Android Web Share API (lets you save directly to Downloads / Drive / Total Commander)
+      const file = new File([jsonStr], fileName, { type: 'application/json' });
+      if (navigator.canShare && navigator.canShare({ files: [file] })) {
+        await navigator.share({ files: [file], title: fileName });
+        if (status) status.textContent = 'Shared / Saved: ' + fileName;
+        return;
+      }
+    } catch (_) {}
+
+    // 2. Fallback: Data URI download (works in older Android WebViews where blob: fails)
+    const a = document.createElement('a');
+    a.href = 'data:application/json;charset=utf-8,' + encodeURIComponent(jsonStr);
+    a.download = fileName;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    if (status) status.textContent = 'Exported: ' + fileName;
+  }, true);
+})();

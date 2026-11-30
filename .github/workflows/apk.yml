@@ -56,3 +56,19 @@ jobs:
         with:
           name: clock-apk
           path: android/app/build/outputs/apk/debug/app-debug.apk
+
+
+# ===== START: AUTO-INCREMENT APK VERSION (SAFE TO DELETE) =====
+      - name: Rebuild APK with incremented versionCode
+        run: |
+          sed -i "s/versionCode 1/versionCode ${{ github.run_number }}/" android/app/build.gradle
+          sed -i "s/versionName \"1.0\"/versionName \"1.0.${{ github.run_number }}\"/" android/app/build.gradle
+          cd android
+          ./gradlew assembleDebug
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: clock-apk
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          overwrite: true
+      # ===== END: AUTO-INCREMENT APK VERSION =====
