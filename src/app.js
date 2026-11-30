@@ -2394,22 +2394,72 @@ document.addEventListener("DOMContentLoaded", () => {
 /* ===== END DATA EXCHANGE ============================================================ */
 
 
-/* ===== START PHOTO KEEPER v2 (one photo per place, light, survives reload and restart) ===
-   - The photo you choose is shrunk once to screen size (a big camera photo becomes ~0.3-1 MB)
-     and kept as ONE small file in the browser/app storage (IndexedDB, no 5 MB text limit).
-   - A new photo REPLACES the old one (the old file is deleted, memory is freed).
-   - No huge text in localStorage, no extra work while the app runs: the image is just shown.
-   - Works the same in the browser and in the installed apps. Old saved photos are moved automatically.
-   Replace the earlier "PHOTO KEEPER" block with this one.
+/* ===== START FILES v4 (photos + melodies on the phone) ================================
+   
    ================================================================================== */
 (() => {
   'use strict';
-  if (window.tdPhotoKeeper) return;
+  if (window.tdFilesV4) return;
+  window.tdFilesV4 = true;
 
+  const cap = window.Capacitor;
+  const native = !!(cap && cap.isNativePlatform && cap.isNativePlatform());
+  const FS = native ? ((cap.Plugins && cap.Plugins.Filesystem) || (cap.registerPlugin && cap.registerPlugin('Filesystem'))) : null;
+  let EN = false; try { EN = localStorage.getItem('app-lang') === 'en'; } catch (_) {}
+  const T = EN ? {
+    unread: 'The chosen file cannot be read. Allow storage for the app: Settings → Apps → Clock → Permissions → Storage, then choose the file again.',
+    nosave: 'The photo could not be saved: ', saved: 'Photo saved'
+  } : {
+    unread: 'Вибраний файл неможливо прочитати. Дозвольте додатку доступ до пам’яті: Налаштування → Додатки → Clock → Дозволи → Пам’ять, потім виберіть файл ще раз.',
+    nosave: 'Фото не вдалося зберегти: ', saved: 'Фото збережено'
+  };
+  const say = m => { try { alert(m); } catch (_) {} };
+
+  /* ---------- 1) storage permission (Android) ---------- */
+  async function askStorage() {
+    try {
+      if (!FS) return true;
+      const p = await FS.checkPermissions();
+      if (p && p.publicStorage === 'granted') return true;
+      const r = await FS.requestPermissions();
+      return !!r && r.publicStorage === 'granted';
+    } catch (_) { return false; }
+  }
+  window.addEventListener('load', () => setTimeout(askStorage, 1500));
+  window.addEventListener('click', e => {                        // also when a file picker is opened
+    const i = e.target;
+    if (i && i.tagName === 'INPUT' && i.type === 'file') askStorage();
+  }, true);
+
+  /* ---------- 2) can the chosen file be read at all? ---------- */
+  const readable = f => new Promise((res, rej) => {
+    const r = new FileReader();
+    r.onload = () => res(true);
+    r.onerror = () => rej(r.error);
+    r.readAsArrayBuffer(f.slice(0, 1024));
+  });
+  // a file that is chosen for a melody but cannot be read: tell why (the app's own save would fail silently)
+  window.addEventListener('change', async e => {
+    const i = e.target;
+    if (!i || i.tagName !== 'INPUT' || i.type !== 'file' || !e.__tdCopied) return;
+    const f = i.files && i.files[0];
+    if (!f) return;
+    try { await readable(f); } catch (_) { say(T.unread); askStorage(); }
+  }, true);
+  // if the app cannot put a file into its storage, say it (also for errors raised at once)
+  if (typeof IDBObjectStore !== 'undefined') {
+    const put = IDBObjectStore.prototype.put;
+    IDBObjectStore.prototype.put = function (value) {
+      try { return put.apply(this, arguments); }
+      catch (err) { if (typeof Blob !== 'undefined' && value instanceof Blob) say('Save error: ' + (err && err.name)); throw err; }
+    };
+  }
+
+  /* ---------- 3) photos: one per place, light ---------- */
   const DB = 'ClockPhotoDB', STORE = 'photos';
   const KINDS = {
-    table: { style: 'global-photo-style',       input: 'table-bg-file', clear: 'clear-table-bg-file', name: 'table-bg-name', legacy: 'saved-photo-css',       maxSide: 2560 },
-    clock: { style: 'global-clock-photo-style', input: 'clk-bg-file',   clear: 'clear-clk-bg-file',   name: 'clk-bg-name',   legacy: 'saved-clock-photo-css', maxSide: 1280 }
+    table: { style: 'global-photo-style',       input: 'table-bg-file', clear: 'clear-table-bg-file', name: 'table-bg-name', legacy: 'saved-photo-css',       maxSide: 1920 },
+    clock: { style: 'global-clock-photo-style', input: 'clk-bg-file',   clear: 'clear-clk-bg-file',   name: 'clk-bg-name',   legacy: 'saved-clock-photo-css', maxSide: 1000 }
   };
   const CSS = {
     table: u =>
@@ -2419,8 +2469,8 @@ document.addEventListener("DOMContentLoaded", () => {
     clock: u =>
       '#face:not(.clock-blink-active):not([style*="opacity"]) { background-image: url(' + u + ') !important; background-size: cover !important; background-position: center !important; background-repeat: no-repeat !important; }'
   };
+  const lsKey = k => 'td-photo-' + k;
 
-  /* ---------- IndexedDB: one record per place ---------- */
   function idb(mode, fn) {
     return new Promise((resolve, reject) => {
       const open = indexedDB.open(DB, 1);
@@ -2435,98 +2485,101 @@ document.addEventListener("DOMContentLoaded", () => {
       };
     });
   }
-  const putPhoto = (k, blob) => idb('readwrite', s => s.put(blob, k));   // same key = the old photo is replaced
+  const putPhoto = (k, blob) => idb('readwrite', s => s.put(blob, k));
   const getPhoto = k => idb('readonly', s => s.get(k));
   const delPhoto = k => idb('readwrite', s => s.delete(k));
+  const toDataUrl = b => new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = () => rej(r.error); r.readAsDataURL(b); });
 
-  /* ---------- shrink a photo to screen size (done once, at upload) ---------- */
-  async function shrink(file, maxSide) {
-    try {
-      const bmp = await createImageBitmap(file);
-      const k = Math.min(1, maxSide / Math.max(bmp.width, bmp.height));
-      const w = Math.max(1, Math.round(bmp.width * k)), h = Math.max(1, Math.round(bmp.height * k));
-      const c = document.createElement('canvas');
-      c.width = w; c.height = h;
-      const x = c.getContext('2d');
-      x.fillStyle = '#fff'; x.fillRect(0, 0, w, h);
-      x.drawImage(bmp, 0, 0, w, h);
-      if (bmp.close) bmp.close();
-      const blob = await new Promise(r => c.toBlob(r, 'image/jpeg', 0.85));
-      c.width = c.height = 0;
-      return blob && blob.size < file.size ? blob : file;          // never make it bigger
-    } catch (_) { return file; }
+  async function shrink(file, maxSide, quality) {
+    const bmp = await createImageBitmap(file);
+    const k = Math.min(1, maxSide / Math.max(bmp.width, bmp.height));
+    const w = Math.max(1, Math.round(bmp.width * k)), h = Math.max(1, Math.round(bmp.height * k));
+    const c = document.createElement('canvas');
+    c.width = w; c.height = h;
+    const x = c.getContext('2d');
+    x.fillStyle = '#fff'; x.fillRect(0, 0, w, h);
+    x.drawImage(bmp, 0, 0, w, h);
+    if (bmp.close) bmp.close();
+    const blob = await new Promise(r => c.toBlob(r, 'image/jpeg', quality));
+    c.width = c.height = 0;
+    if (!blob) throw new Error('image');
+    return blob;
   }
 
-  /* ---------- show the stored photo (a small CSS text with a file address) ---------- */
   const urls = {};
   function show(kind, blob) {
-    if (urls[kind]) URL.revokeObjectURL(urls[kind]);               // free the previous photo
+    if (urls[kind]) URL.revokeObjectURL(urls[kind]);
     urls[kind] = URL.createObjectURL(blob);
     let s = document.getElementById(KINDS[kind].style);
     if (!s) { s = document.createElement('style'); s.id = KINDS[kind].style; document.head.appendChild(s); }
     s.textContent = CSS[kind](urls[kind]);
   }
-  const forgetOldText = kind => {                                  // the old text copy is not needed any more
+  const forgetOldText = kind => {
     const f = () => { try { localStorage.removeItem(KINDS[kind].legacy); } catch (_) {} };
     f(); setTimeout(f, 100);
   };
 
-  /* ---------- 1) at start: show the stored photo; move an old text photo into storage once ---------- */
   async function restore(kind) {
     try {
-      let blob = await getPhoto(kind);
+      let blob = null;
+      try { blob = await getPhoto(kind); } catch (_) {}
       if (!blob) {
+        const mine = localStorage.getItem(lsKey(kind));
+        if (mine) blob = await (await fetch(mine)).blob();
+      }
+      if (!blob) {                                                 // photo saved by an older version of the app
         const old = localStorage.getItem(KINDS[kind].legacy) || '';
         const m = /url\(\s*["']?(data:[^"')]+)["']?\s*\)/.exec(old);
-        if (m) {
-          const raw = await (await fetch(m[1])).blob();
-          blob = await shrink(raw, KINDS[kind].maxSide);
-          await putPhoto(kind, blob);
-        }
+        if (m) { blob = await shrink(await (await fetch(m[1])).blob(), KINDS[kind].maxSide, 0.8); try { await putPhoto(kind, blob); } catch (_) {} }
       }
       if (blob) { show(kind, blob); forgetOldText(kind); }
-    } catch (e) { console.warn('Photo keeper (' + kind + '):', e); }
+    } catch (e) { console.warn('Files v4 (' + kind + '):', e); }
   }
 
-  /* ---------- 2) a new photo: handled here instead of the heavy original handler ---------- */
   window.addEventListener('change', async e => {
     const t = e.target;
     const kind = t && (t.id === KINDS.table.input ? 'table' : t.id === KINDS.clock.input ? 'clock' : null);
     if (!kind) return;
-    e.stopImmediatePropagation();                                  // the original handler (huge text copy) is not run
+    e.stopImmediatePropagation();
     const f = t.files && t.files[0];
     if (!f) return;
     const label = document.getElementById(KINDS[kind].name);
     if (label) label.textContent = f.name;
-    try {
-      const blob = await shrink(f, KINDS[kind].maxSide);
-      await putPhoto(kind, blob);                                  // replaces the old photo
-      show(kind, blob);
-      forgetOldText(kind);
-    } catch (err) { console.warn('Photo keeper: could not save the photo', err); }
+    try { await readable(f); } catch (_) { say(T.unread); askStorage(); return; }
+    let blob;
+    try { blob = await shrink(f, KINDS[kind].maxSide, 0.8); }
+    catch (err) { say(T.nosave + (err && err.name ? err.name : err)); return; }
+    try { await putPhoto(kind, blob); try { localStorage.removeItem(lsKey(kind)); } catch (_) {} }
+    catch (_) {                                                    // app storage refused: keep a small copy in phone memory
+      try {
+        let small = blob, url = await toDataUrl(small);
+        if (url.length > 1500000) { small = await shrink(blob, 1100, 0.65); url = await toDataUrl(small); }
+        localStorage.setItem(lsKey(kind), url);
+        blob = small;
+      } catch (err2) { say(T.nosave + (err2 && err2.name ? err2.name : err2)); return; }
+    }
+    show(kind, blob);
+    forgetOldText(kind);
   }, true);
 
-  /* ---------- 3) the "✕" button forgets the photo ---------- */
   function wireClear() {
     Object.keys(KINDS).forEach(kind => {
       const b = document.getElementById(KINDS[kind].clear);
       if (!b) return;
       b.addEventListener('click', () => {
         delPhoto(kind).catch(() => {});
+        try { localStorage.removeItem(lsKey(kind)); } catch (_) {}
         if (urls[kind]) { URL.revokeObjectURL(urls[kind]); delete urls[kind]; }
         forgetOldText(kind);
       });
     });
   }
-
   function start() { wireClear(); Object.keys(KINDS).forEach(restore); }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start);
   else start();
   window.addEventListener('pagehide', () => Object.keys(KINDS).forEach(k => { try { localStorage.removeItem(KINDS[k].legacy); } catch (_) {} }));
-
-  window.tdPhotoKeeper = { restore, show };
 })();
-/* ===== END PHOTO KEEPER v2 ========================================================== */
+/* ===== END FILES v4 ================================================================= */
 
 
 /* ===== START RESET ALL DATA ============================================================
@@ -2848,198 +2901,7 @@ document.addEventListener("DOMContentLoaded", () => {
   }
 })();
 
-/* ===== START BLOCK 3: ANDROID PHOTO & MP3 FIX (SAFE TO DELETE) ===== */
-(() => {
-  'use strict';
-  if (window.tdAndroidMediaFix) return;
-  window.tdAndroidMediaFix = true;
 
-  const DB_NAME = 'AndroidMediaStore';
-  const STORE = 'media';
-
-  function idb(mode, fn) {
-    return new Promise((resolve, reject) => {
-      const req = indexedDB.open(DB_NAME, 1);
-      req.onupgradeneeded = () => req.result.createObjectStore(STORE);
-      req.onerror = () => reject(req.error);
-      req.onsuccess = () => {
-        const db = req.result;
-        const tx = db.transaction(STORE, mode);
-        const op = fn(tx.objectStore(STORE));
-        tx.oncomplete = () => { db.close(); resolve(op && op.result); };
-        tx.onerror = tx.onabort = () => { db.close(); reject(tx.error); };
-      };
-    });
-  }
-
-  const saveMedia = (key, dataUrl) => idb('readwrite', (s) => s.put(dataUrl, key));
-  const loadMedia = (key) => idb('readonly', (s) => s.get(key));
-  const delMedia = (key) => idb('readwrite', (s) => s.delete(key));
-
-  const readAsDataURL = (file) => new Promise((res, rej) => {
-    const r = new FileReader();
-    r.onload = () => res(r.result);
-    r.onerror = () => rej(r.error);
-    r.readAsDataURL(file);
-  });
-
-  // 1) Photos: Shrink to screen size and save Data URL in IndexedDB
-  const PHOTO_CFG = {
-    'table-bg-file': {
-      key: 'photo-table',
-      styleId: 'global-photo-style',
-      nameId: 'table-bg-name',
-      clearId: 'clear-table-bg-file',
-      maxW: 1280,
-      css: (u) =>
-        `#grid-main, .grid-content, .scroller, .timetable-grid { background-image: url("${u}") !important; background-size: 100% auto !important; background-position: center !important; background-repeat: no-repeat !important; }\n` +
-        `.day-column:not(.today-col), .day-column:not(.today-col) .cell { background: transparent !important; background-color: transparent !important; }\n` +
-        `#hours-sidebar, #hours-sidebar .cell { background: var(--table-bg) !important; background-color: var(--table-bg) !important; }`
-    },
-    'clk-bg-file': {
-      key: 'photo-clock',
-      styleId: 'global-clock-photo-style',
-      nameId: 'clk-bg-name',
-      clearId: 'clear-clk-bg-file',
-      maxW: 800,
-      css: (u) =>
-        `#face:not(.clock-blink-active):not([style*="opacity"]) { background-image: url("${u}") !important; background-size: cover !important; background-position: center !important; background-repeat: no-repeat !important; }`
-    }
-  };
-
-  function applyPhoto(cfg, dataUrl) {
-    let s = document.getElementById(cfg.styleId);
-    if (!s) {
-      s = document.createElement('style');
-      s.id = cfg.styleId;
-      document.head.appendChild(s);
-    }
-    s.textContent = cfg.css(dataUrl);
-  }
-
-  function shrinkPhoto(file, maxW) {
-    return new Promise((resolve) => {
-      readAsDataURL(file).then((rawUrl) => {
-        const img = new Image();
-        img.onload = () => {
-          const scale = Math.min(1, maxW / Math.max(img.width, img.height));
-          const c = document.createElement('canvas');
-          c.width = Math.round(img.width * scale);
-          c.height = Math.round(img.height * scale);
-          c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
-          resolve(c.toDataURL('image/jpeg', 0.8));
-        };
-        img.onerror = () => resolve(rawUrl);
-        img.src = rawUrl;
-      }).catch(() => resolve(null));
-    });
-  }
-
-  // Cache loaded MP3 Data URLs in memory so playback is instant with 0% CPU
-  const mp3Cache = {};
-
-  async function restoreAll() {
-    for (const cfg of Object.values(PHOTO_CFG)) {
-      const url = await loadMedia(cfg.key).catch(() => null);
-      if (url) applyPhoto(cfg, url);
-    }
-    for (const k of ['mp3-alarm1', 'mp3-alarm2', 'mp3-events']) {
-      const url = await loadMedia(k).catch(() => null);
-      if (url) mp3Cache[k] = url;
-    }
-    for (let i = 3; i <= 20; i++) {
-      const url = await loadMedia('mp3-alarm' + i).catch(() => null);
-      if (url) mp3Cache['mp3-alarm' + i] = url;
-    }
-  }
-
-  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', restoreAll);
-  else restoreAll();
-
-  // Intercept file selection from phone storage
-  window.addEventListener('change', async (e) => {
-    const inp = e.target;
-    if (!inp || inp.type !== 'file') return;
-
-    // A) Photos
-    const pCfg = PHOTO_CFG[inp.id];
-    if (pCfg) {
-      e.stopImmediatePropagation();
-      const f = inp.files && inp.files[0];
-      if (!f) return;
-      const lbl = document.getElementById(pCfg.nameId);
-      if (lbl) lbl.textContent = f.name;
-      const dataUrl = await shrinkPhoto(f, pCfg.maxW);
-      if (dataUrl) {
-        await saveMedia(pCfg.key, dataUrl).catch(() => {});
-        applyPhoto(pCfg, dataUrl);
-      }
-      return;
-    }
-
-    // B) MP3 files from phone
-    if (inp.id === 'pas-file' || /^db\d*-file$/.test(inp.id)) {
-      e.stopImmediatePropagation();
-      const f = inp.files && inp.files[0];
-      if (!f) return;
-      try {
-        const dataUrl = await readAsDataURL(f);
-        if (inp.id === 'pas-file') {
-          await saveMedia('mp3-events', dataUrl);
-          mp3Cache['mp3-events'] = dataUrl;
-          localStorage.setItem('pas-filename', ' ' + f.name);
-          const m = document.getElementById('pas-msg');
-          if (m) m.textContent = ' ' + f.name;
-        } else {
-          const idx = inp.id === 'db-file' ? '1' : inp.id.replace(/\D/g, '');
-          await saveMedia('mp3-alarm' + idx, dataUrl);
-          mp3Cache['mp3-alarm' + idx] = dataUrl;
-          localStorage.setItem('alarm' + idx + '-filename', ' ' + f.name);
-          const m = document.getElementById(idx === '1' ? 'db-msg' : `db${idx}-msg`);
-          if (m) m.textContent = ' ' + f.name;
-        }
-      } catch (err) {
-        alert('Error saving MP3: ' + err);
-      }
-    }
-  }, true);
-
-  // Clear photo buttons
-  document.addEventListener('click', (e) => {
-    const id = e.target && e.target.id;
-    Object.values(PHOTO_CFG).forEach((cfg) => {
-      if (id === cfg.clearId) {
-        delMedia(cfg.key).catch(() => {});
-        document.getElementById(cfg.styleId)?.remove();
-      }
-    });
-  }, true);
-
-  // Inject saved MP3 Data URLs when any alarm or event plays
-  const origPlay = HTMLAudioElement.prototype.play;
-  HTMLAudioElement.prototype.play = function (...args) {
-    try {
-      if (this === window.globalAlarmAudio) {
-        if (mp3Cache['mp3-alarm1'] && document.getElementById('audio-source-mode')?.value === 'base64') {
-          if (this.src !== mp3Cache['mp3-alarm1']) this.src = mp3Cache['mp3-alarm1'];
-        }
-      } else if (this === window.audio2) {
-        if (mp3Cache['mp3-alarm2'] && this.src !== mp3Cache['mp3-alarm2']) this.src = mp3Cache['mp3-alarm2'];
-      } else {
-        for (let i = 3; i <= 20; i++) {
-          if (this === window[`audio${i}`] && mp3Cache['mp3-alarm' + i]) {
-            if (this.src !== mp3Cache['mp3-alarm' + i]) this.src = mp3Cache['mp3-alarm' + i];
-          }
-        }
-        if (mp3Cache['mp3-events'] && this.loop && this !== window.globalAlarmAudio && this !== window.audio2 && !this.src.startsWith('data:')) {
-          this.src = mp3Cache['mp3-events'];
-        }
-      }
-    } catch (_) {}
-    return origPlay.apply(this, args);
-  };
-})();
-/* ===== END BLOCK 3 ===== */
 
 /* ===== START BLOCK 4: DIRECT PHONE DOWNLOAD FOLDER EXPORT/IMPORT (SAFE TO DELETE) ===== */
 (() => {
