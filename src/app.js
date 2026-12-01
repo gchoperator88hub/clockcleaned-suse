@@ -2393,425 +2393,264 @@ document.addEventListener("DOMContentLoaded", () => {
 })();
 /* ===== END DATA EXCHANGE ============================================================ */
 
-
-
-/* ===== START FILES v5: ANDROID PHOTOS + ALL MP3 MELODIES ===== */
+/* ===== START FILES v6: 100% ANDROID PHOTOS & ALL MP3 MELODIES (SAFE TO DELETE) ===== */
 (() => {
   'use strict';
-  if (window.tdFilesV5) return;
-  window.tdFilesV5 = true;
+  if (window.tdFilesV6) return;
+  window.tdFilesV6 = true;
 
-  // Ask Android to preserve this app's local storage where supported.
-  try {
-    if (navigator.storage && navigator.storage.persist) {
-      navigator.storage.persist().catch(() => {});
-    }
-  } catch (_) {}
+  const DB_NAME = 'ClockAndroidMediaV6';
+  const STORE = 'files';
 
-  const say = msg => alert(msg);
-
-  function openDB(name, store) {
+  function openDB() {
     return new Promise((resolve, reject) => {
-      const req = indexedDB.open(name, 1);
-
+      const req = indexedDB.open(DB_NAME, 1);
       req.onupgradeneeded = () => {
-        const db = req.result;
-        if (!db.objectStoreNames.contains(store)) {
-          db.createObjectStore(store);
+        if (!req.result.objectStoreNames.contains(STORE)) {
+          req.result.createObjectStore(STORE);
         }
       };
-
       req.onsuccess = () => resolve(req.result);
       req.onerror = () => reject(req.error);
     });
   }
 
-  function saveDB(db, store, key, value) {
+  async function dbPut(key, val) {
+    const db = await openDB();
     return new Promise((resolve, reject) => {
-      let tx;
-      try {
-        tx = db.transaction(store, 'readwrite');
-        tx.objectStore(store).put(value, key);
-      } catch (e) {
-        reject(e);
-        return;
-      }
-      tx.oncomplete = () => resolve();
-      tx.onerror = tx.onabort = () => reject(tx.error);
+      const tx = db.transaction(STORE, 'readwrite');
+      tx.objectStore(STORE).put(val, key);
+      tx.oncomplete = () => { db.close(); resolve(); };
+      tx.onerror = tx.onabort = () => { db.close(); reject(tx.error); };
     });
   }
 
-  function getDB(db, store, key) {
+  async function dbGet(key) {
+    const db = await openDB();
     return new Promise((resolve, reject) => {
-      const tx = db.transaction(store, 'readonly');
-      const req = tx.objectStore(store).get(key);
-      req.onsuccess = () => resolve(req.result || null);
-      req.onerror = () => reject(req.error);
+      const tx = db.transaction(STORE, 'readonly');
+      const req = tx.objectStore(STORE).get(key);
+      req.onsuccess = () => { db.close(); resolve(req.result || null); };
+      req.onerror = () => { db.close(); reject(req.error); };
     });
   }
 
-  function deleteDB(db, store, key) {
+  async function dbDel(key) {
+    const db = await openDB();
     return new Promise((resolve, reject) => {
-      const tx = db.transaction(store, 'readwrite');
-      tx.objectStore(store).delete(key);
-      tx.oncomplete = resolve;
-      tx.onerror = tx.onabort = () => reject(tx.error);
+      const tx = db.transaction(STORE, 'readwrite');
+      tx.objectStore(STORE).delete(key);
+      tx.oncomplete = () => { db.close(); resolve(); };
+      tx.onerror = tx.onabort = () => { db.close(); reject(tx.error); };
     });
   }
 
-  function readBuffer(file) {
+  function fileToDataURL(file) {
     return new Promise((resolve, reject) => {
       const r = new FileReader();
       r.onload = () => resolve(r.result);
       r.onerror = () => reject(r.error);
-      r.readAsArrayBuffer(file);
+      r.readAsDataURL(file);
     });
   }
 
-  function makeBlob(buffer, type) {
-    return new Blob([buffer], { type: type || 'application/octet-stream' });
-  }
-
-  function makeFile(blob, name) {
-    try {
-      return new File([blob], name, {
-        type: blob.type,
-        lastModified: Date.now()
-      });
-    } catch (_) {
-      try {
-        Object.defineProperty(blob, 'name', { value: name });
-      } catch (_) {}
-      return blob;
-    }
-  }
-
-  // ---------- PHOTOS ----------
-
-  const PHOTO_DB = 'ClockPhotoDB';
-  const PHOTO_STORE = 'photos';
-
-  const PHOTO = {
-    table: {
-      input: 'table-bg-file',
-      clear: 'clear-table-bg-file',
-      label: 'table-bg-name',
-      style: 'global-photo-style',
-      legacy: 'saved-photo-css',
-      max: 1920
+  // ---------- 1) PHOTOS (Table & Clock) ----------
+  const PHOTOS = {
+    'table-bg-file': {
+      dbKey: 'photo-table',
+      styleId: 'global-photo-style',
+      nameId: 'table-bg-name',
+      clearId: 'clear-table-bg-file',
+      maxSide: 1400,
+      css: (u) => `
+        #grid-main, .grid-content, .scroller, .timetable-grid {
+          background-image: url("${u}") !important;
+          background-size: 100% auto !important;
+          background-position: center !important;
+          background-repeat: no-repeat !important;
+        }
+        .day-column:not(.today-col), .day-column:not(.today-col) .cell {
+          background: transparent !important;
+          background-color: transparent !important;
+        }
+        #hours-sidebar, #hours-sidebar .cell {
+          background: var(--table-bg) !important;
+          background-color: var(--table-bg) !important;
+        }`
     },
-    clock: {
-      input: 'clk-bg-file',
-      clear: 'clear-clk-bg-file',
-      label: 'clk-bg-name',
-      style: 'global-clock-photo-style',
-      legacy: 'saved-clock-photo-css',
-      max: 1000
+    'clk-bg-file': {
+      dbKey: 'photo-clock',
+      styleId: 'global-clock-photo-style',
+      nameId: 'clk-bg-name',
+      clearId: 'clear-clk-bg-file',
+      maxSide: 900,
+      css: (u) => `
+        #face:not(.clock-blink-active):not([style*="opacity"]) {
+          background-image: url("${u}") !important;
+          background-size: cover !important;
+          background-position: center !important;
+          background-repeat: no-repeat !important;
+        }`
     }
   };
 
-  const photoURLs = {};
-
-  function imageFromFile(file) {
-    return new Promise((resolve, reject) => {
-      const url = URL.createObjectURL(file);
+  function compressImageDataUrl(rawDataUrl, maxSide) {
+    return new Promise((resolve) => {
       const img = new Image();
-
       img.onload = () => {
-        URL.revokeObjectURL(url);
-        resolve(img);
+        const scale = Math.min(1, maxSide / Math.max(img.width, img.height));
+        const c = document.createElement('canvas');
+        c.width = Math.max(1, Math.round(img.width * scale));
+        c.height = Math.max(1, Math.round(img.height * scale));
+        const ctx = c.getContext('2d');
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, c.width, c.height);
+        ctx.drawImage(img, 0, 0, c.width, c.height);
+        resolve(c.toDataURL('image/jpeg', 0.82));
       };
-      img.onerror = () => {
-        URL.revokeObjectURL(url);
-        reject(new Error('Image cannot be opened'));
-      };
-      img.src = url;
+      img.onerror = () => resolve(rawDataUrl);
+      img.src = rawDataUrl;
     });
   }
 
-  async function preparePhoto(file, maxSide) {
-    const img = await imageFromFile(file);
-    const scale = Math.min(1, maxSide / Math.max(img.width, img.height));
-    const w = Math.max(1, Math.round(img.width * scale));
-    const h = Math.max(1, Math.round(img.height * scale));
-
-    const canvas = document.createElement('canvas');
-    canvas.width = w;
-    canvas.height = h;
-
-    const ctx = canvas.getContext('2d');
-    if (!ctx) throw new Error('Canvas unavailable');
-
-    ctx.fillStyle = '#ffffff';
-    ctx.fillRect(0, 0, w, h);
-    ctx.drawImage(img, 0, 0, w, h);
-
-    const blob = await new Promise((resolve, reject) => {
-      if (canvas.toBlob) {
-        canvas.toBlob(b => b ? resolve(b) : reject(new Error('Image conversion failed')),
-          'image/jpeg', 0.82);
-      } else {
-        try {
-          const data = canvas.toDataURL('image/jpeg', 0.82);
-          const parts = data.split(',');
-          const binary = atob(parts[1]);
-          const bytes = new Uint8Array(binary.length);
-          for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-          resolve(new Blob([bytes], { type: 'image/jpeg' }));
-        } catch (e) {
-          reject(e);
-        }
-      }
-    });
-
-    canvas.width = canvas.height = 0;
-    return blob;
+  function renderPhoto(cfg, dataUrl) {
+    let s = document.getElementById(cfg.styleId);
+    if (!s) {
+      s = document.createElement('style');
+      s.id = cfg.styleId;
+      document.head.appendChild(s);
+    }
+    s.textContent = cfg.css(dataUrl);
   }
 
-  function photoCSS(kind, url) {
-    if (kind === 'table') {
-      return `
-        #grid-main, .grid-content, .scroller, .timetable-grid {
-          background-image:url("${url}") !important;
-          background-size:100% auto !important;
-          background-position:center !important;
-          background-repeat:no-repeat !important;
-        }
-        .day-column:not(.today-col),
-        .day-column:not(.today-col) .cell,
-        #hours-sidebar .cell {
-          background:transparent !important;
-          background-color:transparent !important;
-        }
-        #hours-sidebar, #hours-sidebar .cell {
-          background:var(--table-bg) !important;
-        }
-      `;
-    }
+  // ---------- 2) MP3 MELODIES (Alarms 1..20 & Planner Events) ----------
+  const mp3Memory = {}; // Holds Data URLs in RAM for instant, 0-CPU playback
 
-    return `
-      #face:not(.clock-blink-active):not([style*="opacity"]) {
-        background-image:url("${url}") !important;
-        background-size:cover !important;
-        background-position:center !important;
-        background-repeat:no-repeat !important;
-      }
-    `;
-  }
-
-  function showPhoto(kind, blob) {
-    if (photoURLs[kind]) URL.revokeObjectURL(photoURLs[kind]);
-
-    const url = URL.createObjectURL(blob);
-    photoURLs[kind] = url;
-
-    const cfg = PHOTO[kind];
-    let style = document.getElementById(cfg.style);
-
-    if (!style) {
-      style = document.createElement('style');
-      style.id = cfg.style;
-      document.head.appendChild(style);
-    }
-
-    style.textContent = photoCSS(kind, url);
-  }
-
-  async function restorePhoto(kind) {
-    try {
-      const cfg = PHOTO[kind];
-      const db = await openDB(PHOTO_DB, PHOTO_STORE);
-      let blob = await getDB(db, PHOTO_STORE, kind);
-      db.close();
-
-      if (!blob) return;
-
-      showPhoto(kind, blob);
-
-      const label = document.getElementById(cfg.label);
-      if (label && !label.textContent) label.textContent = 'Saved photo';
-    } catch (e) {
-      console.error('Photo restore:', kind, e);
-    }
-  }
-
-  async function savePhoto(kind, input) {
-    const cfg = PHOTO[kind];
-    const file = input.files && input.files[0];
-    if (!file) return;
-
-    try {
-      const blob = await preparePhoto(file, cfg.max);
-      const db = await openDB(PHOTO_DB, PHOTO_STORE);
-      await saveDB(db, PHOTO_STORE, kind, blob);
-      db.close();
-
-      showPhoto(kind, blob);
-
-      const label = document.getElementById(cfg.label);
-      if (label) label.textContent = file.name;
-
-      try { localStorage.removeItem(cfg.legacy); } catch (_) {}
-
-    } catch (e) {
-      console.error('Photo save:', e);
-      say('Photo could not be saved: ' + (e.message || e));
-    }
-  }
-
-  // ---------- MP3 FILES ----------
-
-  function melodyConfig(id) {
-    if (id === 'db-file') {
-      return {
-        db: 'AlarmFileDB', store: 'mp3_store', key: 'track',
-        label: 'db-msg', nameKey: 'alarm1-filename'
-      };
-    }
-
-    if (id === 'db2-file') {
-      return {
-        db: 'Alarm2FileDB', store: 'mp3_store2', key: 'track2',
-        label: 'db2-msg', nameKey: 'alarm2-filename'
-      };
-    }
-
-    if (id === 'pas-file') {
-      return {
-        db: 'PlannerAlarmDB', store: 'mp3', key: 'track',
-        label: 'pas-msg', nameKey: 'pas-filename'
-      };
-    }
-
-    const match = /^db(\d+)-file$/.exec(id);
-    if (match) {
-      const n = Number(match[1]);
-      return {
-        db: 'Alarm' + n + 'FileDB',
-        store: 'mp3_store' + n,
-        key: 'track' + n,
-        label: 'db' + n + '-msg',
-        nameKey: 'alarm' + n + '-filename'
-      };
-    }
-
+  function getMelodyMeta(inputId) {
+    if (inputId === 'db-file') return { dbKey: 'mp3-alarm-1', msgId: 'db-msg', lsName: 'alarm1-filename' };
+    if (inputId === 'pas-file') return { dbKey: 'mp3-events', msgId: 'pas-msg', lsName: 'pas-filename' };
+    const m = /^db(\d+)-file$/.exec(inputId);
+    if (m) return { dbKey: 'mp3-alarm-' + m[1], msgId: 'db' + m[1] + '-msg', lsName: 'alarm' + m[1] + '-filename' };
     return null;
   }
 
-  async function saveMelody(input, cfg, originalHandler) {
-    const file = input.files && input.files[0];
-    if (!file) return;
-
+  // Intercept ALL audio .play() calls and substitute the saved Data URL
+  const origPlay = HTMLAudioElement.prototype.play;
+  HTMLAudioElement.prototype.play = function (...args) {
     try {
-      // Android content-provider File -> ordinary Blob.
-      const buffer = await readBuffer(file);
-      const blob = makeBlob(buffer, file.type || 'audio/mpeg');
-
-      // Give the original app handler a safe Blob/File.
-      const safeFile = makeFile(blob, file.name || 'melody.mp3');
-
-      if (originalHandler) {
-        originalHandler.call(input, {
-          target: { files: [safeFile] }
-        });
-      } else {
-        const db = await openDB(cfg.db, cfg.store);
-        await saveDB(db, cfg.store, cfg.key, blob);
-        db.close();
+      // Alarm 1
+      if (this === window.globalAlarmAudio) {
+        const mode = document.getElementById('audio-source-mode')?.value || localStorage.getItem('audio-source-mode-val');
+        if (mode === 'base64' && mp3Memory['mp3-alarm-1'] && this.src !== mp3Memory['mp3-alarm-1']) {
+          this.src = mp3Memory['mp3-alarm-1'];
+        }
       }
+      // Alarm 2
+      else if (this === window.audio2) {
+        if (mp3Memory['mp3-alarm-2'] && this.src !== mp3Memory['mp3-alarm-2']) {
+          this.src = mp3Memory['mp3-alarm-2'];
+        }
+      }
+      // Alarms 3..20
+      else {
+        let matchedAlarm = false;
+        for (let i = 3; i <= 20; i++) {
+          if (this === window[`audio${i}`]) {
+            matchedAlarm = true;
+            if (mp3Memory['mp3-alarm-' + i] && this.src !== mp3Memory['mp3-alarm-' + i]) {
+              this.src = mp3Memory['mp3-alarm-' + i];
+            }
+            break;
+          }
+        }
+        // Planner Events audio (looping audio created by Block 19)
+        if (!matchedAlarm && this.loop && mp3Memory['mp3-events'] && this.src !== mp3Memory['mp3-events']) {
+          this.src = mp3Memory['mp3-events'];
+        }
+      }
+    } catch (_) {}
+    return origPlay.apply(this, args);
+  };
 
-      // Verify that the file really reached IndexedDB.
-      const dbCheck = await openDB(cfg.db, cfg.store);
-      const saved = await getDB(dbCheck, cfg.store, cfg.key);
-      dbCheck.close();
+  // ---------- 3) FILE PICKER CAPTURE (Runs first before any other script) ----------
+  window.addEventListener('change', async (e) => {
+    const inp = e.target;
+    if (!inp || inp.tagName !== 'INPUT' || inp.type !== 'file') return;
 
-      if (!saved) throw new Error('IndexedDB did not retain the MP3');
-
-      const label = document.getElementById(cfg.label);
-      const name = '✅ ' + (file.name || 'melody.mp3');
-
-      if (label) label.textContent = name;
-      try { localStorage.setItem(cfg.nameKey, name); } catch (_) {}
-
-    } catch (e) {
-      console.error('MP3 save:', cfg.db, e);
-      say('MP3 could not be saved: ' + (e.message || e));
-    }
-  }
-
-  // ---------- ONE FILE INPUT HANDLER ----------
-
-  document.addEventListener('change', e => {
-    const input = e.target;
-    if (!input || input.tagName !== 'INPUT' || input.type !== 'file') return;
-
-    // Photo selection
-    const photoKind = Object.keys(PHOTO).find(k => PHOTO[k].input === input.id);
-    if (photoKind) {
+    // A) Table or Clock Photo
+    const pCfg = PHOTOS[inp.id];
+    if (pCfg) {
       e.stopImmediatePropagation();
-      savePhoto(photoKind, input);
+      const file = inp.files && inp.files[0];
+      if (!file) return;
+      try {
+        const rawUrl = await fileToDataURL(file);
+        const finalUrl = await compressImageDataUrl(rawUrl, pCfg.maxSide);
+        await dbPut(pCfg.dbKey, finalUrl);
+        renderPhoto(pCfg, finalUrl);
+        const lbl = document.getElementById(pCfg.nameId);
+        if (lbl) lbl.textContent = file.name;
+      } catch (err) {
+        alert('Photo error: ' + (err.message || err));
+      }
       return;
     }
 
-    // Melody selection
-    const cfg = melodyConfig(input.id);
-    if (!cfg) return;
-
-    e.stopImmediatePropagation();
-
-    const originalHandler = input.onchange;
-    saveMelody(input, cfg, originalHandler);
+    // B) MP3 File
+    const mMeta = getMelodyMeta(inp.id);
+    if (mMeta) {
+      e.stopImmediatePropagation();
+      const file = inp.files && inp.files[0];
+      if (!file) return;
+      try {
+        const dataUrl = await fileToDataURL(file);
+        await dbPut(mMeta.dbKey, dataUrl);
+        mp3Memory[mMeta.dbKey] = dataUrl;
+        const labelText = '✅ ' + file.name;
+        localStorage.setItem(mMeta.lsName, labelText);
+        const msgEl = document.getElementById(mMeta.msgId);
+        if (msgEl) {
+          msgEl.textContent = labelText;
+          msgEl.style.color = '#2ecc71';
+        }
+      } catch (err) {
+        alert('MP3 error: ' + (err.message || err));
+      }
+    }
   }, true);
 
-  // ---------- CLEAR PHOTO BUTTONS ----------
-
-  function wirePhotoClear() {
-    Object.keys(PHOTO).forEach(kind => {
-      const cfg = PHOTO[kind];
-      const button = document.getElementById(cfg.clear);
-      if (!button || button.dataset.tdV5Clear) return;
-
-      button.dataset.tdV5Clear = '1';
-
-      button.addEventListener('click', async () => {
-        try {
-          const db = await openDB(PHOTO_DB, PHOTO_STORE);
-          await deleteDB(db, PHOTO_STORE, kind);
-          db.close();
-        } catch (e) {
-          console.warn('Photo delete:', e);
-        }
-
-        if (photoURLs[kind]) {
-          URL.revokeObjectURL(photoURLs[kind]);
-          delete photoURLs[kind];
-        }
-
-        const style = document.getElementById(cfg.style);
-        if (style) style.remove();
-
-        const label = document.getElementById(cfg.label);
-        if (label) label.textContent = '';
-
-        try { localStorage.removeItem(cfg.legacy); } catch (_) {}
-      });
+  // ---------- 4) CLEAR PHOTO BUTTONS ----------
+  document.addEventListener('click', (e) => {
+    const id = e.target && e.target.id;
+    if (!id) return;
+    Object.values(PHOTOS).forEach((cfg) => {
+      if (id === cfg.clearId) {
+        dbDel(cfg.dbKey).catch(() => {});
+        document.getElementById(cfg.styleId)?.remove();
+        const lbl = document.getElementById(cfg.nameId);
+        if (lbl) lbl.textContent = '';
+      }
     });
+  }, true);
+
+  // ---------- 5) RESTORE ALL SAVED PHOTOS & MP3s ON STARTUP ----------
+  async function restoreAll() {
+    for (const cfg of Object.values(PHOTOS)) {
+      const savedUrl = await dbGet(cfg.dbKey).catch(() => null);
+      if (savedUrl) renderPhoto(cfg, savedUrl);
+    }
+    const keys = ['mp3-alarm-1', 'mp3-alarm-2', 'mp3-events'];
+    for (let i = 3; i <= 20; i++) keys.push('mp3-alarm-' + i);
+    for (const k of keys) {
+      const dataUrl = await dbGet(k).catch(() => null);
+      if (dataUrl) mp3Memory[k] = dataUrl;
+    }
   }
 
-  function start() {
-    wirePhotoClear();
-    restorePhoto('table');
-    restorePhoto('clock');
-  }
-
-  if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', start, { once: true });
-  } else {
-    start();
-  }
-
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', restoreAll);
+  else restoreAll();
 })();
-/* ===== END FILES v5 ===== */
+/* ===== END FILES v6 ===== */
 
 
 /* ===== START RESET ALL DATA ============================================================
@@ -3134,16 +2973,14 @@ document.addEventListener("DOMContentLoaded", () => {
 })();
 
 
-
-
-/* ===== ANDROID EXPORT/IMPORT FIX v2 ===== */
+/* ===== START ANDROID EXPORT/IMPORT FIX v3 (SAFE TO DELETE) ===== */
 (() => {
   'use strict';
-  if (window.tdAndroidDirectFileV2) return;
-  window.tdAndroidDirectFileV2 = true;
+  if (window.tdAndroidDirectFileV3) return;
+  window.tdAndroidDirectFileV3 = true;
 
   if (!Blob.prototype.text) {
-    Blob.prototype.text = function() {
+    Blob.prototype.text = function () {
       return new Promise((resolve, reject) => {
         const r = new FileReader();
         r.onload = () => resolve(r.result);
@@ -3153,95 +2990,115 @@ document.addEventListener("DOMContentLoaded", () => {
     };
   }
 
-  const android = /Android/i.test(navigator.userAgent);
+  // 1) Fix Import picker immediately on startup so Android shows .json files from PC
+  const fixPicker = () => {
+    const inp = document.getElementById('td-xfer-file');
+    if (inp) inp.setAttribute('accept', '*/*');
+  };
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', () => setTimeout(fixPicker, 700));
+  else setTimeout(fixPicker, 700);
+  setInterval(fixPicker, 3000);
 
-  document.addEventListener('click', async e => {
+  // 2) Intercept Export on Android
+  document.addEventListener('click', async (e) => {
     const target = e.target;
     if (!target || !target.closest) return;
 
-    // Make Android's import picker show JSON files
     if (target.closest('#td-xfer-import')) {
-      const inp = document.getElementById('td-xfer-file');
-      if (inp) inp.accept = '*/*';
+      fixPicker();
       return;
     }
 
     const btn = target.closest('#td-xfer-export');
-    if (!btn || !android) return;
+    if (!btn || !/Android/i.test(navigator.userAgent)) return;
 
     e.preventDefault();
     e.stopImmediatePropagation();
 
     const status = document.getElementById('td-xfer-status');
     const now = new Date();
-    const pad = n => String(n).padStart(2, '0');
-    const filename =
-      `clock-data-${now.getFullYear()}-${pad(now.getMonth()+1)}-${pad(now.getDate())}_${pad(now.getHours())}-${pad(now.getMinutes())}.json`;
+    const pad = (n) => String(n).padStart(2, '0');
+    const filename = `clock-data-${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}_${pad(now.getHours())}-${pad(now.getMinutes())}.json`;
 
-    try {
-      const cap = window.Capacitor;
-      if (!cap || !cap.isNativePlatform || !cap.isNativePlatform()) {
-        throw new Error('Capacitor native Filesystem is unavailable');
-      }
+    const SKIP = [
+      /^td-sync-/,
+      /^alarm\d*-(v|snz|abs-start|start-moment|triggered-moment)$/,
+      /^alarm-in$/,
+      /^(w_left|w_top)$/,
+      /^eco_mode_active$/
+    ];
+    const always = /^(calendar_notes|calendar_planner)$/;
+    const lw = JSON.parse(localStorage.getItem('td-sync-lw') || '{}');
+    const values = {};
+    const keys = {};
 
-      const { Filesystem, Directory, Encoding } =
-        await import('@capacitor/filesystem');
-
-      const SKIP = [
-        /^td-sync-/,
-        /^alarm\d*-(v|snz|abs-start|start-moment|triggered-moment)$/,
-        /^alarm-in$/,
-        /^(w_left|w_top)$/,
-        /^eco_mode_active$/
-      ];
-
-      const always = /^(calendar_notes|calendar_planner)$/;
-      const lw = JSON.parse(localStorage.getItem('td-sync-lw') || '{}');
-      const values = {};
-      const keys = {};
-
-      for (let i = 0; i < localStorage.length; i++) {
-        const k = localStorage.key(i);
-        if (SKIP.some(r => r.test(k))) continue;
-
-        const v = localStorage.getItem(k);
-        if (v == null || (v.length > 300000 && !always.test(k))) continue;
-
-        values[k] = v;
-        keys[k] = { v, t: lw[k] || now.getTime() };
-      }
-
-      const json = JSON.stringify({
-        app: 'clock-data',
-        v: 1,
-        exported: now.toISOString(),
-        keys
-      });
-
-      if (Filesystem.requestPermissions) {
-        try { await Filesystem.requestPermissions(); } catch (_) {}
-      }
-
-      await Filesystem.writeFile({
-        path: 'Download/' + filename,
-        data: json,
-        directory: Directory.ExternalStorage,
-        encoding: Encoding.UTF8,
-        recursive: true
-      });
-
-      localStorage.setItem('td-sync-base', JSON.stringify(values));
-
-      if (status) status.textContent = 'Saved to Download/' + filename;
-
-    } catch (err) {
-      if (status) {
-        status.textContent = 'Export failed: ' + (err.message || err);
-      }
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (SKIP.some((r) => r.test(k))) continue;
+      const v = localStorage.getItem(k);
+      if (v == null || (v.length > 300000 && !always.test(k))) continue;
+      values[k] = v;
+      keys[k] = { v, t: lw[k] || now.getTime() };
     }
+
+    const json = JSON.stringify({
+      app: 'clock-data',
+      v: 1,
+      exported: now.toISOString(),
+      keys
+    });
+
+    const fs = window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.Filesystem;
+
+    if (fs) {
+      if (fs.requestPermissions) {
+        try { await fs.requestPermissions(); } catch (_) {}
+      }
+
+      // Attempt 1: Public Download folder (Phone/Download/)
+      try {
+        await fs.writeFile({
+          path: 'Download/' + filename,
+          data: json,
+          directory: 'EXTERNAL_STORAGE',
+          encoding: 'utf8',
+          recursive: true
+        });
+        localStorage.setItem('td-sync-base', JSON.stringify(values));
+        if (status) status.textContent = '✅ Saved to Phone/Download/' + filename;
+        return;
+      } catch (_) {}
+
+      // Attempt 2: Public Documents folder (Phone/Documents/)
+      try {
+        await fs.writeFile({
+          path: filename,
+          data: json,
+          directory: 'DOCUMENTS',
+          encoding: 'utf8',
+          recursive: true
+        });
+        localStorage.setItem('td-sync-base', JSON.stringify(values));
+        if (status) status.textContent = '✅ Saved to Phone/Documents/' + filename;
+        return;
+      } catch (_) {}
+    }
+
+    // Attempt 3: Android native Share sheet (saves to Downloads / Drive / Total Commander)
+    try {
+      const file = new File([json], filename, { type: 'text/plain' });
+      if (navigator.canShare && navigator.canShare({ files: [file] })) {
+        await navigator.share({ files: [file], title: filename });
+        localStorage.setItem('td-sync-base', JSON.stringify(values));
+        if (status) status.textContent = '✅ Shared: ' + filename;
+        return;
+      }
+    } catch (_) {}
+
+    if (status) status.textContent = '❌ Export blocked by Android storage permissions';
   }, true);
 })();
-/* ===== END ANDROID EXPORT/IMPORT FIX v2 ===== */
+/* ===== END ANDROID EXPORT/IMPORT FIX v3 ===== */
 
 
 /* ===== START BLOCK 5: PHONE WIDGET TOUCH-TO-FRONT PRIORITY (SAFE TO DELETE) ===== */
@@ -3261,3 +3118,43 @@ document.addEventListener("DOMContentLoaded", () => {
   }, { capture: true, passive: true });
 })();
 /* ===== END BLOCK 5 ===== */
+
+/* ===== START PORTRAIT LANDSCAPE-LAYOUT LOCK (SAFE TO DELETE) ===== */
+(() => {
+  'use strict';
+  if (window.tdPortraitLandscapeLock) return;
+  window.tdPortraitLandscapeLock = true;
+
+  const TARGET_WIDTH = 850; // Same layout width as horizontal phone view
+
+  function applyPortraitViewport() {
+    const vp = document.querySelector('meta[name="viewport"]');
+    if (!vp) return;
+
+    const isPortrait = window.innerHeight > window.innerWidth && window.screen.width < 768;
+    if (isPortrait) {
+      vp.setAttribute('content', `width=${TARGET_WIDTH}, user-scalable=yes`);
+    } else {
+      vp.setAttribute('content', 'width=device-width, initial-scale=1.0, user-scalable=yes');
+    }
+  }
+
+  // Fallback CSS in case WebView ignores dynamic meta viewport changes
+  const st = document.createElement('style');
+  st.id = 'td-portrait-lock-css';
+  st.textContent = `
+    @media (orientation: portrait) and (max-width: 767px) {
+      html, body, .view-area {
+        min-width: ${TARGET_WIDTH}px !important;
+        overflow-x: auto !important;
+        -webkit-overflow-scrolling: touch;
+      }
+    }
+  `;
+  (document.head || document.documentElement).appendChild(st);
+
+  applyPortraitViewport();
+  window.addEventListener('resize', applyPortraitViewport);
+  window.addEventListener('orientationchange', applyPortraitViewport);
+})();
+/* ===== END PORTRAIT LANDSCAPE-LAYOUT LOCK ===== */
