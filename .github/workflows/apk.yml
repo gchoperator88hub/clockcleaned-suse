@@ -65,22 +65,19 @@ jobs:
 # ==============================================================================
       - name: Configure Storage Permissions, Version, and Permanent Key
         run: |
-          npm i --no-save @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6 @capacitor/filesystem@6
+          npm i --save @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6 @capacitor/filesystem@6
+          npx cap update android
           npx cap sync android
 
-          # Set targetSdkVersion to 28 so Android allows full Download/Media file access
-          sed -i 's/targetSdkVersion = [0-9]*/targetSdkVersion = 28/' android/variables.gradle
+          sed -i 's/targetSdkVersion = [0-9]*/targetSdkVersion = 29/' android/variables.gradle
 
-          # Inject Storage & Media permissions directly before <application
           python3 -c '
           p = "android/app/src/main/AndroidManifest.xml"
           s = open(p).read()
           perms = """    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" />
               <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" />
-              <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
-              <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
           """
-          s = s.replace("<application", perms + "    <application", 1)
+          s = s.replace("<application", perms + "    <application android:requestLegacyExternalStorage=\"true\"", 1)
           open(p, "w").write(s)
           '
 

@@ -3638,3 +3638,4 @@ document.addEventListener("DOMContentLoaded", () => {
   else init();
 })();
 /* ===== END FIXED GEAR BUTTON & SETTINGS PANEL ===== */
+
