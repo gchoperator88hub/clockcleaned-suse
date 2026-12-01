@@ -3639,3 +3639,184 @@ document.addEventListener("DOMContentLoaded", () => {
 })();
 /* ===== END FIXED GEAR BUTTON & SETTINGS PANEL ===== */
 
+/* ===== START SETTINGS LEFT SCROLLBAR + TAP/CLICK-OUTSIDE CLOSE + MONTH WIDGET FIT (SAFE TO DELETE) ===== */
+(() => {
+  'use strict';
+  if (window.tdSettingsSbAndMwFit) return;
+  window.tdSettingsSbAndMwFit = true;
+
+  const isAndroid = /Android/i.test(navigator.userAgent);
+
+  // 1) CSS: Left padding inside #panel for the left scrollbar + Month widget containment on Android
+  const st = document.createElement('style');
+  st.id = 'td-settings-sb-mw-css';
+  st.textContent = `
+    #panel.open {
+      padding-left: calc(var(--sb-w, 14px) + 12px) !important;
+      scrollbar-width: none !important;
+    }
+    #panel.open::-webkit-scrollbar {
+      display: none !important;
+    }
+    #td-panel-sb-track {
+      position: fixed;
+      z-index: 2147483645;
+      width: var(--sb-w, 14px);
+      border-radius: 8px;
+      background: var(--sb-track, #555555);
+      opacity: 0.92;
+      touch-action: none;
+      user-select: none;
+      display: none;
+    }
+    #td-panel-sb-thumb {
+      position: absolute;
+      left: 1px;
+      right: 1px;
+      top: 0;
+      min-height: 28px;
+      border-radius: 7px;
+      background: var(--sb-thumb, #6264a7);
+      box-shadow: 0 0 0 1px rgba(255,255,255,.75);
+      cursor: grab;
+    }
+    ${isAndroid ? `
+      /* Keep all Month Widget elements inside its frame when sizes increase on phone */
+      #mw-widget {
+        overflow: hidden !important;
+        box-sizing: border-box !important;
+      }
+      #mw-widget * {
+        max-width: 100% !important;
+        box-sizing: border-box !important;
+      }
+      #mw-widget .mw-grid {
+        width: 100% !important;
+        grid-template-columns: repeat(7, minmax(0, 1fr)) !important;
+      }
+      #mw-widget .mw-day,
+      #mw-widget .mw-wd {
+        min-width: 0 !important;
+        overflow: hidden !important;
+        text-overflow: ellipsis !important;
+      }
+    ` : ''}
+  `;
+  (document.head || document.documentElement).appendChild(st);
+
+  // 2) Left scrollbar for #panel (PC + Phone, regulated by Прокрутка таблиці 24 год)
+  const pTrack = document.createElement('div');
+  pTrack.id = 'td-panel-sb-track';
+  const pThumb = document.createElement('div');
+  pThumb.id = 'td-panel-sb-thumb';
+  pTrack.appendChild(pThumb);
+
+  const attach = () => (document.body || document.documentElement).appendChild(pTrack);
+  if (document.body) attach();
+  else document.addEventListener('DOMContentLoaded', attach);
+
+  function syncPanelScrollbar() {
+    const panel = document.getElementById('panel');
+    const sbTrack = document.getElementById('sb-track');
+    const hiddenByUser = sbTrack && getComputedStyle(sbTrack).display === 'none';
+
+    if (!panel || !panel.classList.contains('open') || hiddenByUser) {
+      pTrack.style.display = 'none';
+      return;
+    }
+
+    const r = panel.getBoundingClientRect();
+    if (r.width <= 0 || r.height <= 0) {
+      pTrack.style.display = 'none';
+      return;
+    }
+
+    const vv = window.visualViewport;
+    const scale = vv ? (vv.scale || 1) : 1;
+    const baseW = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--sb-w')) || 14;
+    const visualW = Math.max(12, baseW / scale);
+    const pad = Math.max(4, 6 / scale);
+    const trackH = Math.max(40, r.height - pad * 2);
+
+    pTrack.style.display = 'block';
+    pTrack.style.left = (r.left + 3 / scale) + 'px';
+    pTrack.style.top = (r.top + pad) + 'px';
+    pTrack.style.width = visualW + 'px';
+    pTrack.style.height = trackH + 'px';
+
+    const maxScroll = Math.max(1, panel.scrollHeight - panel.clientHeight);
+    const ratio = Math.min(1, panel.clientHeight / Math.max(1, panel.scrollHeight));
+    const thumbH = Math.max(28 / scale, trackH * ratio);
+    const frac = panel.scrollHeight <= panel.clientHeight ? 0 : (panel.scrollTop / maxScroll);
+
+    pThumb.style.height = thumbH + 'px';
+    pThumb.style.top = (frac * (trackH - thumbH)) + 'px';
+  }
+
+  let dragging = false;
+  function scrubPanel(clientY) {
+    const panel = document.getElementById('panel');
+    if (!panel) return;
+    const tr = pTrack.getBoundingClientRect();
+    const thH = pThumb.offsetHeight;
+    const span = Math.max(1, tr.height - thH);
+    const pos = Math.max(0, Math.min(span, clientY - tr.top - thH / 2));
+    const maxScroll = Math.max(0, panel.scrollHeight - panel.clientHeight);
+    panel.scrollTop = (pos / span) * maxScroll;
+    syncPanelScrollbar();
+  }
+
+  pTrack.addEventListener('pointerdown', (e) => {
+    dragging = true;
+    try { pTrack.setPointerCapture(e.pointerId); } catch (_) {}
+    scrubPanel(e.clientY);
+  });
+  pTrack.addEventListener('pointermove', (e) => { if (dragging) scrubPanel(e.clientY); });
+  pTrack.addEventListener('pointerup', () => { dragging = false; });
+  pTrack.addEventListener('pointercancel', () => { dragging = false; });
+
+  // 3) Close Settings Panel when touching (Phone) or clicking (PC) outside of it
+  function handleOutsideClose(e) {
+    const panel = document.getElementById('panel');
+    if (!panel || !panel.classList.contains('open')) return;
+    const t = e.target;
+    if (!t || !t.closest) return;
+    if (
+      t.closest('#panel') ||
+      t.closest('.gear-btn') ||
+      t.closest('#td-panel-sb-track') ||
+      t.closest('#alarm-time-btn') ||
+      t.closest('#alarm2-time-btn')
+    ) return;
+    panel.classList.remove('open');
+    panel.setAttribute('aria-hidden', 'true');
+    syncPanelScrollbar();
+  }
+
+  document.addEventListener('touchstart', handleOutsideClose, { capture: true, passive: true });
+  document.addEventListener('mousedown', handleOutsideClose, true);
+
+  // Hook panel scroll, resize, viewport changes, and class mutations
+  const start = () => {
+    const panel = document.getElementById('panel');
+    if (panel) {
+      panel.addEventListener('scroll', syncPanelScrollbar, { passive: true });
+      new MutationObserver(() => setTimeout(syncPanelScrollbar, 20)).observe(panel, {
+        attributes: true,
+        attributeFilter: ['class', 'style']
+      });
+    }
+    syncPanelScrollbar();
+  };
+
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start);
+  else start();
+
+  if (window.visualViewport) {
+    window.visualViewport.addEventListener('resize', syncPanelScrollbar);
+    window.visualViewport.addEventListener('scroll', syncPanelScrollbar);
+  }
+  window.addEventListener('resize', syncPanelScrollbar);
+  document.addEventListener('input', () => setTimeout(syncPanelScrollbar, 30), true);
+})();
+/* ===== END SETTINGS LEFT SCROLLBAR + TAP/CLICK-OUTSIDE CLOSE + MONTH WIDGET FIT ===== */
