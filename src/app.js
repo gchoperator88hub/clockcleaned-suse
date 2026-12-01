@@ -3023,13 +3023,13 @@ document.addEventListener("DOMContentLoaded", () => {
 })();
 /* ===== END NOTES & EVENTS MODAL SCROLLBAR + FULL-WIDTH EVENTS ===== */
 
-/* ===== START FILES v6: 100% ANDROID PHOTOS & ALL MP3 MELODIES (SAFE TO DELETE) ===== */
+/* ===== START FILES v7: ANDROID PHOTOS & MP3s (ARRAYBUFFER + DIAGNOSTIC) ===== */
 (() => {
   'use strict';
-  if (window.tdFilesV6) return;
-  window.tdFilesV6 = true;
+  if (window.tdFilesV7) return;
+  window.tdFilesV7 = true;
 
-  const DB_NAME = 'ClockAndroidMediaV6';
+  const DB_NAME = 'ClockMediaV7';
   const STORE = 'files';
 
   function openDB() {
@@ -3075,7 +3075,16 @@ document.addEventListener("DOMContentLoaded", () => {
     });
   }
 
-  function fileToDataURL(file) {
+  function readAsArrayBuffer(file) {
+    return new Promise((resolve, reject) => {
+      const r = new FileReader();
+      r.onload = () => resolve(r.result);
+      r.onerror = () => reject(r.error);
+      r.readAsArrayBuffer(file);
+    });
+  }
+
+  function readAsDataURL(file) {
     return new Promise((resolve, reject) => {
       const r = new FileReader();
       r.onload = () => resolve(r.result);
@@ -3084,13 +3093,14 @@ document.addEventListener("DOMContentLoaded", () => {
     });
   }
 
+  // ---------- 1) PHOTOS (Compressed JPEG Data URL saved in IndexedDB) ----------
   const PHOTOS = {
     'table-bg-file': {
       dbKey: 'photo-table',
       styleId: 'global-photo-style',
       nameId: 'table-bg-name',
       clearId: 'clear-table-bg-file',
-      maxSide: 1400,
+      maxSide: 1280,
       css: (u) => `
         #grid-main, .grid-content, .scroller, .timetable-grid {
           background-image: url("${u}") !important;
@@ -3112,7 +3122,7 @@ document.addEventListener("DOMContentLoaded", () => {
       styleId: 'global-clock-photo-style',
       nameId: 'clk-bg-name',
       clearId: 'clear-clk-bg-file',
-      maxSide: 900,
+      maxSide: 800,
       css: (u) => `
         #face:not(.clock-blink-active):not([style*="opacity"]) {
           background-image: url("${u}") !important;
@@ -3123,7 +3133,7 @@ document.addEventListener("DOMContentLoaded", () => {
     }
   };
 
-  function compressImageDataUrl(rawDataUrl, maxSide) {
+  function shrinkPhoto(rawUrl, maxSide) {
     return new Promise((resolve) => {
       const img = new Image();
       img.onload = () => {
@@ -3135,14 +3145,14 @@ document.addEventListener("DOMContentLoaded", () => {
         ctx.fillStyle = '#ffffff';
         ctx.fillRect(0, 0, c.width, c.height);
         ctx.drawImage(img, 0, 0, c.width, c.height);
-        resolve(c.toDataURL('image/jpeg', 0.82));
+        resolve(c.toDataURL('image/jpeg', 0.8));
       };
-      img.onerror = () => resolve(rawDataUrl);
-      img.src = rawDataUrl;
+      img.onerror = () => resolve(rawUrl);
+      img.src = rawUrl;
     });
   }
 
-  function renderPhoto(cfg, dataUrl) {
+  function applyPhoto(cfg, dataUrl) {
     let s = document.getElementById(cfg.styleId);
     if (!s) {
       s = document.createElement('style');
@@ -3152,91 +3162,135 @@ document.addEventListener("DOMContentLoaded", () => {
     s.textContent = cfg.css(dataUrl);
   }
 
-  const mp3Memory = {};
+  // ---------- 2) MP3 MELODIES (Raw ArrayBuffer in IndexedDB -> Blob URL on play) ----------
+  const mp3Buffers = {}; // { key: { buf: ArrayBuffer, type: string } }
+  const mp3BlobUrls = {};
+
+  function getBlobUrl(key) {
+    const rec = mp3Buffers[key];
+    if (!rec || !rec.buf) return null;
+    if (!mp3BlobUrls[key]) {
+      mp3BlobUrls[key] = URL.createObjectURL(new Blob([rec.buf], { type: rec.type || 'audio/mpeg' }));
+    }
+    return mp3BlobUrls[key];
+  }
 
   function getMelodyMeta(inputId) {
     if (inputId === 'db-file') return { dbKey: 'mp3-alarm-1', msgId: 'db-msg', lsName: 'alarm1-filename' };
     if (inputId === 'pas-file') return { dbKey: 'mp3-events', msgId: 'pas-msg', lsName: 'pas-filename' };
     const m = /^db(\d+)-file$/.exec(inputId);
-    if (m && m.at(1)) return { dbKey: 'mp3-alarm-' + m.at(1), msgId: 'db' + m.at(1) + '-msg', lsName: 'alarm' + m.at(1) + '-filename' };
+    if (m && m[1]) return { dbKey: 'mp3-alarm-' + m[1], msgId: 'db' + m[1] + '-msg', lsName: 'alarm' + m[1] + '-filename' };
     return null;
   }
 
+  // Intercept audio.play() to inject the saved Blob URL
   const origPlay = HTMLAudioElement.prototype.play;
   HTMLAudioElement.prototype.play = function (...args) {
     try {
       if (this === window.globalAlarmAudio) {
         const mode = document.getElementById('audio-source-mode')?.value || localStorage.getItem('audio-source-mode-val');
-        if (mode === 'base64' && mp3Memory['mp3-alarm-1'] && this.src !== mp3Memory['mp3-alarm-1']) {
-          this.src = mp3Memory['mp3-alarm-1'];
+        const u = getBlobUrl('mp3-alarm-1');
+        if (mode === 'base64' && u && this.src !== u) {
+          this.src = u;
+          this.load();
         }
       } else if (this === window.audio2) {
-        if (mp3Memory['mp3-alarm-2'] && this.src !== mp3Memory['mp3-alarm-2']) {
-          this.src = mp3Memory['mp3-alarm-2'];
+        const u = getBlobUrl('mp3-alarm-2');
+        if (u && this.src !== u) {
+          this.src = u;
+          this.load();
         }
       } else {
-        let matchedAlarm = false;
+        let matched = false;
         for (let i = 3; i <= 20; i++) {
           if (this === window[`audio${i}`]) {
-            matchedAlarm = true;
-            if (mp3Memory['mp3-alarm-' + i] && this.src !== mp3Memory['mp3-alarm-' + i]) {
-              this.src = mp3Memory['mp3-alarm-' + i];
+            matched = true;
+            const u = getBlobUrl('mp3-alarm-' + i);
+            if (u && this.src !== u) {
+              this.src = u;
+              this.load();
             }
             break;
           }
         }
-        if (!matchedAlarm && this.loop && mp3Memory['mp3-events'] && this.src !== mp3Memory['mp3-events']) {
-          this.src = mp3Memory['mp3-events'];
+        if (!matched && this.loop) {
+          const u = getBlobUrl('mp3-events');
+          if (u && this.src !== u) {
+            this.src = u;
+            this.load();
+          }
         }
       }
     } catch (_) {}
     return origPlay.apply(this, args);
   };
 
+  // ---------- 3) FILE INPUT HANDLERS (Runs before PHONE FIXES v3) ----------
+  window.addEventListener('click', (e) => {
+    const inp = e.target;
+    if (!inp || inp.tagName !== 'INPUT' || inp.type !== 'file') return;
+    if (PHOTOS[inp.id] || getMelodyMeta(inp.id)) {
+      inp.setAttribute('accept', '*/*'); // Ensures Android picker lets you select any MP3/photo file
+    }
+  }, true);
+
   window.addEventListener('change', async (e) => {
     const inp = e.target;
     if (!inp || inp.tagName !== 'INPUT' || inp.type !== 'file') return;
 
+    // A) Photos
     const pCfg = PHOTOS[inp.id];
     if (pCfg) {
       e.stopImmediatePropagation();
-      const file = inp.files && inp.files.item(0);
+      const file = inp.files && inp.files[0];
       if (!file) return;
+      const lbl = document.getElementById(pCfg.nameId);
+      if (lbl) lbl.textContent = 'Saving...';
       try {
-        const rawUrl = await fileToDataURL(file);
-        const finalUrl = await compressImageDataUrl(rawUrl, pCfg.maxSide);
-        await dbPut(pCfg.dbKey, finalUrl);
-        renderPhoto(pCfg, finalUrl);
-        const lbl = document.getElementById(pCfg.nameId);
-        if (lbl) lbl.textContent = file.name;
+        const rawUrl = await readAsDataURL(file);
+        const smallUrl = await shrinkPhoto(rawUrl, pCfg.maxSide);
+        await dbPut(pCfg.dbKey, smallUrl);
+        applyPhoto(pCfg, smallUrl);
+        if (lbl) lbl.textContent = '✅ ' + file.name;
       } catch (err) {
-        alert('Photo error: ' + (err.message || err));
+        if (lbl) lbl.textContent = '❌ Error';
+        alert('Photo save failed: ' + (err.message || err));
       }
       return;
     }
 
+    // B) MP3s
     const mMeta = getMelodyMeta(inp.id);
     if (mMeta) {
       e.stopImmediatePropagation();
-      const file = inp.files && inp.files.item(0);
+      const file = inp.files && inp.files[0];
       if (!file) return;
+      const msgEl = document.getElementById(mMeta.msgId);
+      if (msgEl) msgEl.textContent = 'Saving MP3...';
       try {
-        const dataUrl = await fileToDataURL(file);
-        await dbPut(mMeta.dbKey, dataUrl);
-        mp3Memory[mMeta.dbKey] = dataUrl;
-        const labelText = '✅ ' + file.name;
-        localStorage.setItem(mMeta.lsName, labelText);
-        const msgEl = document.getElementById(mMeta.msgId);
+        const buf = await readAsArrayBuffer(file);
+        if (!buf || buf.byteLength === 0) throw new Error('Empty file (0 bytes)');
+        const rec = { buf, type: file.type || 'audio/mpeg', name: file.name };
+        await dbPut(mMeta.dbKey, rec);
+        if (mp3BlobUrls[mMeta.dbKey]) {
+          URL.revokeObjectURL(mp3BlobUrls[mMeta.dbKey]);
+          delete mp3BlobUrls[mMeta.dbKey];
+        }
+        mp3Buffers[mMeta.dbKey] = rec;
+        const okText = '✅ ' + file.name + ' (' + Math.round(buf.byteLength / 1024) + ' KB)';
+        localStorage.setItem(mMeta.lsName, okText);
         if (msgEl) {
-          msgEl.textContent = labelText;
+          msgEl.textContent = okText;
           msgEl.style.color = '#2ecc71';
         }
       } catch (err) {
-        alert('MP3 error: ' + (err.message || err));
+        if (msgEl) msgEl.textContent = '❌ Error';
+        alert('MP3 save failed: ' + (err.message || err));
       }
     }
   }, true);
 
+  // Clear photo buttons
   document.addEventListener('click', (e) => {
     const id = e.target && e.target.id;
     if (!id) return;
@@ -3250,40 +3304,41 @@ document.addEventListener("DOMContentLoaded", () => {
     });
   }, true);
 
+  // ---------- 4) RESTORE ON STARTUP ----------
   async function restoreAll() {
     for (const cfg of Object.values(PHOTOS)) {
       const savedUrl = await dbGet(cfg.dbKey).catch(() => null);
-      if (savedUrl) renderPhoto(cfg, savedUrl);
+      if (savedUrl) {
+        applyPhoto(cfg, savedUrl);
+        const lbl = document.getElementById(cfg.nameId);
+        if (lbl) lbl.textContent = '✅ Saved';
+      }
     }
     const keys = ['mp3-alarm-1', 'mp3-alarm-2', 'mp3-events'];
     for (let i = 3; i <= 20; i++) keys.push('mp3-alarm-' + i);
     for (const k of keys) {
-      const dataUrl = await dbGet(k).catch(() => null);
-      if (dataUrl) mp3Memory[k] = dataUrl;
+      const rec = await dbGet(k).catch(() => null);
+      if (rec && rec.buf) mp3Buffers[k] = rec;
     }
   }
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', restoreAll);
   else restoreAll();
 })();
-/* ===== END FILES v6 ===== */
+/* ===== END FILES v7 ===== */
 
-/* ===== START ANDROID EXPORT/IMPORT FIX v4 (SAFE TO DELETE) ===== */
+/* ===== START ANDROID EXPORT/IMPORT FIX v5 (SAFE TO DELETE) ===== */
 (() => {
   'use strict';
-  if (window.tdAndroidDirectFileV4) return;
-  window.tdAndroidDirectFileV4 = true;
+  if (window.tdAndroidDirectFileV5) return;
+  window.tdAndroidDirectFileV5 = true;
 
-  if (!Blob.prototype.text) {
-    Blob.prototype.text = function () {
-      return new Promise((resolve, reject) => {
-        const r = new FileReader();
-        r.onload = () => resolve(r.result);
-        r.onerror = () => reject(r.error);
-        r.readAsText(this);
-      });
-    };
-  }
+  const readFileText = (file) => new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => resolve(String(r.result || ''));
+    r.onerror = () => reject(r.error);
+    r.readAsText(file, 'UTF-8');
+  });
 
   // 1) Make Android file picker show .json files from PC
   const fixPicker = () => {
@@ -3305,7 +3360,7 @@ document.addEventListener("DOMContentLoaded", () => {
           <b>Save Export Data (${filename})</b>
           <button type="button" id="td-ax-fb-close" style="font-size:22px;border:none;background:none;">&times;</button>
         </div>
-        <div style="font-size:12px;color:#333;">Android blocked direct folder write. Tap <b>Share File</b> (to Total Commander / Drive) or <b>Copy All</b>:</div>
+        <div style="font-size:12px;color:#333;">Tap <b>Share Text</b> (to Total Commander / Drive) or <b>Copy All</b>:</div>
         <textarea id="td-ax-fb-ta" rows="7" style="width:100%;box-sizing:border-box;font-family:monospace;font-size:11px;">${json}</textarea>
         <div style="display:flex;gap:8px;">
           <button type="button" id="td-ax-fb-share" style="flex:1;padding:10px;background:#2ecc71;color:#fff;border:none;border-radius:4px;font-weight:bold;">Share Text</button>
@@ -3319,14 +3374,82 @@ document.addEventListener("DOMContentLoaded", () => {
       const ta = box.querySelector('#td-ax-fb-ta');
       ta.select();
       document.execCommand('copy');
-      alert('Copied! Paste into a .json or .txt file on your PC.');
+      alert('Copied! Paste into a .json file on your PC.');
     };
     box.querySelector('#td-ax-fb-share').onclick = () => {
       if (navigator.share) navigator.share({ title: filename, text: json }).catch(() => {});
     };
   }
 
-  // 2) Intercept Export on Android
+  // 2) Intercept IMPORT file change on Android so PC files always read and merge cleanly
+  document.addEventListener('change', async (e) => {
+    const inp = e.target;
+    if (!inp || inp.id !== 'td-xfer-file' || !/Android/i.test(navigator.userAgent)) return;
+
+    const file = inp.files && inp.files.item(0);
+    if (!file) return;
+
+    e.preventDefault();
+    e.stopImmediatePropagation();
+
+    const status = document.getElementById('td-xfer-status');
+    try {
+      const rawText = await readFileText(file);
+      const parsed = JSON.parse(rawText.trim());
+      if (!parsed || parsed.app !== 'clock-data' || !parsed.keys || typeof parsed.keys !== 'object') {
+        if (status) status.textContent = '❌ Invalid file format (not clock-data)';
+        inp.value = '';
+        return;
+      }
+
+      const SKIP = [
+        /^td-sync-/,
+        /^alarm\d*-(v|snz|abs-start|start-moment|triggered-moment)$/,
+        /^alarm-in$/,
+        /^(w_left|w_top)$/,
+        /^eco_mode_active$/
+      ];
+
+      let notesCount = 0;
+      let eventsCount = 0;
+      let settingsCount = 0;
+
+      Object.entries(parsed.keys).forEach(([k, rec]) => {
+        if (SKIP.some((r) => r.test(k)) || !rec || typeof rec.v !== 'string') return;
+
+        if (k === 'calendar_notes') {
+          const localNotes = JSON.parse(localStorage.getItem('calendar_notes') || '{}');
+          const remoteNotes = JSON.parse(rec.v || '{}');
+          const merged = { ...localNotes, ...remoteNotes }; // PC notes overwrite same day, keep all other phone days
+          localStorage.setItem('calendar_notes', JSON.stringify(merged));
+          notesCount = Object.keys(remoteNotes).length;
+        } else if (k === 'calendar_planner') {
+          const localPlan = JSON.parse(localStorage.getItem('calendar_planner') || '{}');
+          const remotePlan = JSON.parse(rec.v || '{}');
+          const mergedPlan = { ...localPlan };
+          Object.entries(remotePlan).forEach(([dayKey, slots]) => {
+            mergedPlan[dayKey] = { ...(mergedPlan[dayKey] || {}), ...(slots || {}) };
+          });
+          localStorage.setItem('calendar_planner', JSON.stringify(mergedPlan));
+          eventsCount = Object.keys(remotePlan).length;
+        } else {
+          localStorage.setItem(k, rec.v);
+          settingsCount++;
+        }
+      });
+
+      if (status) {
+        status.textContent = `✅ Imported: ${notesCount} note days, ${eventsCount} event days, ${settingsCount} settings. Reloading...`;
+      }
+      inp.value = '';
+      setTimeout(() => location.reload(), 900);
+    } catch (err) {
+      if (status) status.textContent = '❌ Import read error: ' + (err.message || err);
+      inp.value = '';
+    }
+  }, true);
+
+  // 3) Intercept EXPORT on Android
   document.addEventListener('click', async (e) => {
     const target = e.target;
     if (!target || !target.closest) return;
@@ -3382,7 +3505,6 @@ document.addEventListener("DOMContentLoaded", () => {
         try { await fs.requestPermissions(); } catch (_) {}
       }
 
-      // Attempt 1: Public Download folder (Phone/Download/)
       try {
         await fs.writeFile({
           path: 'Download/' + filename,
@@ -3396,7 +3518,6 @@ document.addEventListener("DOMContentLoaded", () => {
         return;
       } catch (_) {}
 
-      // Attempt 2: Public Documents folder (Phone/Documents/)
       try {
         await fs.writeFile({
           path: filename,
@@ -3411,10 +3532,86 @@ document.addEventListener("DOMContentLoaded", () => {
       } catch (_) {}
     }
 
-    // Attempt 3: Show fallback dialog with Share & Copy so export never fails silently
     localStorage.setItem('td-sync-base', JSON.stringify(values));
     if (status) status.textContent = '⚠️ Folder write restricted — use Share/Copy popup';
     showManualFallback(filename, json);
   }, true);
 })();
-/* ===== END ANDROID EXPORT/IMPORT FIX v4 ===== */
+/* ===== END ANDROID EXPORT/IMPORT FIX v5 ===== */
+
+/* ===== START PINNED GEAR BUTTON & SETTINGS PANEL ON PHONE (SAFE TO DELETE) ===== */
+(() => {
+  'use strict';
+  if (window.tdPinnedSettings || !/Android/i.test(navigator.userAgent)) return;
+  window.tdPinnedSettings = true;
+
+  function syncSettingsViewport() {
+    const btn = document.querySelector('.gear-btn');
+    const panel = document.getElementById('panel');
+    const vv = window.visualViewport;
+    if (!vv) return;
+
+    const left = vv.offsetLeft;
+    const top = vv.offsetTop;
+    const width = vv.width;
+    const height = vv.height;
+    const scale = vv.scale || 1;
+
+    // 1. Keep gear button visible in the bottom-right corner of the visible screen at any zoom
+    if (btn) {
+      const btnSize = Math.max(24, 44 / scale);
+      const pad = Math.max(6, 12 / scale);
+      btn.style.setProperty('position', 'fixed', 'important');
+      btn.style.setProperty('right', 'auto', 'important');
+      btn.style.setProperty('bottom', 'auto', 'important');
+      btn.style.setProperty('left', (left + width - btnSize - pad) + 'px', 'important');
+      btn.style.setProperty('top', (top + height - btnSize - pad) + 'px', 'important');
+      btn.style.setProperty('width', btnSize + 'px', 'important');
+      btn.style.setProperty('height', btnSize + 'px', 'important');
+      btn.style.setProperty('z-index', '2147483640', 'important');
+    }
+
+    // 2. Keep opened settings panel fitted inside the visible phone screen at any zoom
+    if (panel) {
+      if (panel.classList.contains('open')) {
+        const panelW = Math.min(width, Math.max(260 / scale, width * 0.92));
+        panel.style.setProperty('position', 'fixed', 'important');
+        panel.style.setProperty('right', 'auto', 'important');
+        panel.style.setProperty('bottom', 'auto', 'important');
+        panel.style.setProperty('left', (left + width - panelW) + 'px', 'important');
+        panel.style.setProperty('top', top + 'px', 'important');
+        panel.style.setProperty('width', panelW + 'px', 'important');
+        panel.style.setProperty('max-width', width + 'px', 'important');
+        panel.style.setProperty('height', height + 'px', 'important');
+        panel.style.setProperty('max-height', height + 'px', 'important');
+        panel.style.setProperty('overflow-y', 'auto', 'important');
+        panel.style.setProperty('box-sizing', 'border-box', 'important');
+        panel.style.setProperty('z-index', '2147483641', 'important');
+      } else {
+        panel.style.removeProperty('left');
+        panel.style.removeProperty('top');
+        panel.style.removeProperty('width');
+        panel.style.removeProperty('height');
+      }
+    }
+  }
+
+  // Re-sync whenever panel opens/closes, screen zooms, or user scrolls
+  document.addEventListener('click', () => setTimeout(syncSettingsViewport, 20), true);
+  if (window.visualViewport) {
+    window.visualViewport.addEventListener('resize', syncSettingsViewport);
+    window.visualViewport.addEventListener('scroll', syncSettingsViewport);
+  }
+  window.addEventListener('resize', syncSettingsViewport);
+
+  const start = () => {
+    syncSettingsViewport();
+    const panel = document.getElementById('panel');
+    if (panel) {
+      new MutationObserver(syncSettingsViewport).observe(panel, { attributes: true, attributeFilter: ['class'] });
+    }
+  };
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start);
+  else start();
+})();
+/* ===== END PINNED GEAR BUTTON & SETTINGS PANEL ON PHONE ===== */
