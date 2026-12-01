@@ -2393,266 +2393,6 @@ document.addEventListener("DOMContentLoaded", () => {
 })();
 /* ===== END DATA EXCHANGE ============================================================ */
 
-/* ===== START FILES v6: 100% ANDROID PHOTOS & ALL MP3 MELODIES (SAFE TO DELETE) ===== */
-(() => {
-  'use strict';
-  if (window.tdFilesV6) return;
-  window.tdFilesV6 = true;
-
-  const DB_NAME = 'ClockAndroidMediaV6';
-  const STORE = 'files';
-
-  function openDB() {
-    return new Promise((resolve, reject) => {
-      const req = indexedDB.open(DB_NAME, 1);
-      req.onupgradeneeded = () => {
-        if (!req.result.objectStoreNames.contains(STORE)) {
-          req.result.createObjectStore(STORE);
-        }
-      };
-      req.onsuccess = () => resolve(req.result);
-      req.onerror = () => reject(req.error);
-    });
-  }
-
-  async function dbPut(key, val) {
-    const db = await openDB();
-    return new Promise((resolve, reject) => {
-      const tx = db.transaction(STORE, 'readwrite');
-      tx.objectStore(STORE).put(val, key);
-      tx.oncomplete = () => { db.close(); resolve(); };
-      tx.onerror = tx.onabort = () => { db.close(); reject(tx.error); };
-    });
-  }
-
-  async function dbGet(key) {
-    const db = await openDB();
-    return new Promise((resolve, reject) => {
-      const tx = db.transaction(STORE, 'readonly');
-      const req = tx.objectStore(STORE).get(key);
-      req.onsuccess = () => { db.close(); resolve(req.result || null); };
-      req.onerror = () => { db.close(); reject(req.error); };
-    });
-  }
-
-  async function dbDel(key) {
-    const db = await openDB();
-    return new Promise((resolve, reject) => {
-      const tx = db.transaction(STORE, 'readwrite');
-      tx.objectStore(STORE).delete(key);
-      tx.oncomplete = () => { db.close(); resolve(); };
-      tx.onerror = tx.onabort = () => { db.close(); reject(tx.error); };
-    });
-  }
-
-  function fileToDataURL(file) {
-    return new Promise((resolve, reject) => {
-      const r = new FileReader();
-      r.onload = () => resolve(r.result);
-      r.onerror = () => reject(r.error);
-      r.readAsDataURL(file);
-    });
-  }
-
-  // ---------- 1) PHOTOS (Table & Clock) ----------
-  const PHOTOS = {
-    'table-bg-file': {
-      dbKey: 'photo-table',
-      styleId: 'global-photo-style',
-      nameId: 'table-bg-name',
-      clearId: 'clear-table-bg-file',
-      maxSide: 1400,
-      css: (u) => `
-        #grid-main, .grid-content, .scroller, .timetable-grid {
-          background-image: url("${u}") !important;
-          background-size: 100% auto !important;
-          background-position: center !important;
-          background-repeat: no-repeat !important;
-        }
-        .day-column:not(.today-col), .day-column:not(.today-col) .cell {
-          background: transparent !important;
-          background-color: transparent !important;
-        }
-        #hours-sidebar, #hours-sidebar .cell {
-          background: var(--table-bg) !important;
-          background-color: var(--table-bg) !important;
-        }`
-    },
-    'clk-bg-file': {
-      dbKey: 'photo-clock',
-      styleId: 'global-clock-photo-style',
-      nameId: 'clk-bg-name',
-      clearId: 'clear-clk-bg-file',
-      maxSide: 900,
-      css: (u) => `
-        #face:not(.clock-blink-active):not([style*="opacity"]) {
-          background-image: url("${u}") !important;
-          background-size: cover !important;
-          background-position: center !important;
-          background-repeat: no-repeat !important;
-        }`
-    }
-  };
-
-  function compressImageDataUrl(rawDataUrl, maxSide) {
-    return new Promise((resolve) => {
-      const img = new Image();
-      img.onload = () => {
-        const scale = Math.min(1, maxSide / Math.max(img.width, img.height));
-        const c = document.createElement('canvas');
-        c.width = Math.max(1, Math.round(img.width * scale));
-        c.height = Math.max(1, Math.round(img.height * scale));
-        const ctx = c.getContext('2d');
-        ctx.fillStyle = '#ffffff';
-        ctx.fillRect(0, 0, c.width, c.height);
-        ctx.drawImage(img, 0, 0, c.width, c.height);
-        resolve(c.toDataURL('image/jpeg', 0.82));
-      };
-      img.onerror = () => resolve(rawDataUrl);
-      img.src = rawDataUrl;
-    });
-  }
-
-  function renderPhoto(cfg, dataUrl) {
-    let s = document.getElementById(cfg.styleId);
-    if (!s) {
-      s = document.createElement('style');
-      s.id = cfg.styleId;
-      document.head.appendChild(s);
-    }
-    s.textContent = cfg.css(dataUrl);
-  }
-
-  // ---------- 2) MP3 MELODIES (Alarms 1..20 & Planner Events) ----------
-  const mp3Memory = {}; // Holds Data URLs in RAM for instant, 0-CPU playback
-
-  function getMelodyMeta(inputId) {
-    if (inputId === 'db-file') return { dbKey: 'mp3-alarm-1', msgId: 'db-msg', lsName: 'alarm1-filename' };
-    if (inputId === 'pas-file') return { dbKey: 'mp3-events', msgId: 'pas-msg', lsName: 'pas-filename' };
-    const m = /^db(\d+)-file$/.exec(inputId);
-    if (m) return { dbKey: 'mp3-alarm-' + m[1], msgId: 'db' + m[1] + '-msg', lsName: 'alarm' + m[1] + '-filename' };
-    return null;
-  }
-
-  // Intercept ALL audio .play() calls and substitute the saved Data URL
-  const origPlay = HTMLAudioElement.prototype.play;
-  HTMLAudioElement.prototype.play = function (...args) {
-    try {
-      // Alarm 1
-      if (this === window.globalAlarmAudio) {
-        const mode = document.getElementById('audio-source-mode')?.value || localStorage.getItem('audio-source-mode-val');
-        if (mode === 'base64' && mp3Memory['mp3-alarm-1'] && this.src !== mp3Memory['mp3-alarm-1']) {
-          this.src = mp3Memory['mp3-alarm-1'];
-        }
-      }
-      // Alarm 2
-      else if (this === window.audio2) {
-        if (mp3Memory['mp3-alarm-2'] && this.src !== mp3Memory['mp3-alarm-2']) {
-          this.src = mp3Memory['mp3-alarm-2'];
-        }
-      }
-      // Alarms 3..20
-      else {
-        let matchedAlarm = false;
-        for (let i = 3; i <= 20; i++) {
-          if (this === window[`audio${i}`]) {
-            matchedAlarm = true;
-            if (mp3Memory['mp3-alarm-' + i] && this.src !== mp3Memory['mp3-alarm-' + i]) {
-              this.src = mp3Memory['mp3-alarm-' + i];
-            }
-            break;
-          }
-        }
-        // Planner Events audio (looping audio created by Block 19)
-        if (!matchedAlarm && this.loop && mp3Memory['mp3-events'] && this.src !== mp3Memory['mp3-events']) {
-          this.src = mp3Memory['mp3-events'];
-        }
-      }
-    } catch (_) {}
-    return origPlay.apply(this, args);
-  };
-
-  // ---------- 3) FILE PICKER CAPTURE (Runs first before any other script) ----------
-  window.addEventListener('change', async (e) => {
-    const inp = e.target;
-    if (!inp || inp.tagName !== 'INPUT' || inp.type !== 'file') return;
-
-    // A) Table or Clock Photo
-    const pCfg = PHOTOS[inp.id];
-    if (pCfg) {
-      e.stopImmediatePropagation();
-      const file = inp.files && inp.files[0];
-      if (!file) return;
-      try {
-        const rawUrl = await fileToDataURL(file);
-        const finalUrl = await compressImageDataUrl(rawUrl, pCfg.maxSide);
-        await dbPut(pCfg.dbKey, finalUrl);
-        renderPhoto(pCfg, finalUrl);
-        const lbl = document.getElementById(pCfg.nameId);
-        if (lbl) lbl.textContent = file.name;
-      } catch (err) {
-        alert('Photo error: ' + (err.message || err));
-      }
-      return;
-    }
-
-    // B) MP3 File
-    const mMeta = getMelodyMeta(inp.id);
-    if (mMeta) {
-      e.stopImmediatePropagation();
-      const file = inp.files && inp.files[0];
-      if (!file) return;
-      try {
-        const dataUrl = await fileToDataURL(file);
-        await dbPut(mMeta.dbKey, dataUrl);
-        mp3Memory[mMeta.dbKey] = dataUrl;
-        const labelText = '✅ ' + file.name;
-        localStorage.setItem(mMeta.lsName, labelText);
-        const msgEl = document.getElementById(mMeta.msgId);
-        if (msgEl) {
-          msgEl.textContent = labelText;
-          msgEl.style.color = '#2ecc71';
-        }
-      } catch (err) {
-        alert('MP3 error: ' + (err.message || err));
-      }
-    }
-  }, true);
-
-  // ---------- 4) CLEAR PHOTO BUTTONS ----------
-  document.addEventListener('click', (e) => {
-    const id = e.target && e.target.id;
-    if (!id) return;
-    Object.values(PHOTOS).forEach((cfg) => {
-      if (id === cfg.clearId) {
-        dbDel(cfg.dbKey).catch(() => {});
-        document.getElementById(cfg.styleId)?.remove();
-        const lbl = document.getElementById(cfg.nameId);
-        if (lbl) lbl.textContent = '';
-      }
-    });
-  }, true);
-
-  // ---------- 5) RESTORE ALL SAVED PHOTOS & MP3s ON STARTUP ----------
-  async function restoreAll() {
-    for (const cfg of Object.values(PHOTOS)) {
-      const savedUrl = await dbGet(cfg.dbKey).catch(() => null);
-      if (savedUrl) renderPhoto(cfg, savedUrl);
-    }
-    const keys = ['mp3-alarm-1', 'mp3-alarm-2', 'mp3-events'];
-    for (let i = 3; i <= 20; i++) keys.push('mp3-alarm-' + i);
-    for (const k of keys) {
-      const dataUrl = await dbGet(k).catch(() => null);
-      if (dataUrl) mp3Memory[k] = dataUrl;
-    }
-  }
-
-  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', restoreAll);
-  else restoreAll();
-})();
-/* ===== END FILES v6 ===== */
-
-
 /* ===== START RESET ALL DATA ============================================================
 
    ================================================================================== */
@@ -2973,11 +2713,566 @@ document.addEventListener("DOMContentLoaded", () => {
 })();
 
 
-/* ===== START ANDROID EXPORT/IMPORT FIX v3 (SAFE TO DELETE) ===== */
+/* ===== START BLOCK 5: PHONE WIDGET TOUCH-TO-FRONT PRIORITY (SAFE TO DELETE) ===== */
 (() => {
   'use strict';
-  if (window.tdAndroidDirectFileV3) return;
-  window.tdAndroidDirectFileV3 = true;
+  if (window.tdPhoneWidgetZ || !/Android/i.test(navigator.userAgent)) return;
+  window.tdPhoneWidgetZ = true;
+
+  let topZ = 1000;
+  const WIDGETS = '#master-widget, #mw-widget, #pl-next';
+
+  document.addEventListener('touchstart', (e) => {
+    const w = e.target && e.target.closest && e.target.closest(WIDGETS);
+    if (w) {
+      w.style.setProperty('z-index', String(++topZ), 'important');
+    }
+  }, { capture: true, passive: true });
+})();
+/* ===== END BLOCK 5 ===== */
+
+/* ===== START PORTRAIT LAYOUT + PINNED TABLE SCROLLBAR (SAFE TO DELETE) ===== */
+(() => {
+  'use strict';
+  if (window.tdPortraitAndScrollFix) return;
+  window.tdPortraitAndScrollFix = true;
+
+  const TARGET_WIDTH = 850;
+
+  function applyPortraitViewport() {
+    const vp = document.querySelector('meta[name="viewport"]');
+    if (!vp) return;
+    const isPortrait = window.innerHeight > window.innerWidth && window.screen.width < 768;
+    if (isPortrait) {
+      vp.setAttribute('content', `width=${TARGET_WIDTH}, user-scalable=yes`);
+    } else {
+      vp.setAttribute('content', 'width=device-width, initial-scale=1.0, user-scalable=yes');
+    }
+  }
+
+  const st = document.createElement('style');
+  st.id = 'td-portrait-lock-css';
+  st.textContent = `
+    @media (orientation: portrait) and (max-width: 767px) {
+      html, body, .view-area {
+        min-width: ${TARGET_WIDTH}px !important;
+        overflow-x: auto !important;
+        -webkit-overflow-scrolling: touch;
+      }
+    }
+  `;
+  (document.head || document.documentElement).appendChild(st);
+
+  // Pin #sb-track and #sb-now to the right edge of the visible phone screen at any zoom
+  function pinTableScrollbar() {
+    const track = document.getElementById('sb-track');
+    const btn = document.getElementById('sb-now');
+    if (!track || !btn) return;
+
+    const vv = window.visualViewport;
+    if (!vv) return;
+
+    const scale = vv.scale || 1;
+    const visibleRight = vv.offsetLeft + vv.width;
+    const baseW = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--sb-w')) || 14;
+    const visualW = Math.max(12, baseW / scale);
+    const visualBtn = Math.max(26, 34 / scale);
+
+    track.style.setProperty('right', 'auto', 'important');
+    track.style.setProperty('left', Math.max(0, visibleRight - visualW - 2 / scale) + 'px', 'important');
+    track.style.setProperty('width', visualW + 'px', 'important');
+
+    btn.style.setProperty('right', 'auto', 'important');
+    btn.style.setProperty('left', Math.max(0, visibleRight - visualBtn - 3 / scale) + 'px', 'important');
+    btn.style.setProperty('width', visualBtn + 'px', 'important');
+    btn.style.setProperty('height', visualBtn + 'px', 'important');
+    btn.style.setProperty('font-size', Math.max(12, 18 / scale) + 'px', 'important');
+  }
+
+  applyPortraitViewport();
+  window.addEventListener('resize', () => { applyPortraitViewport(); pinTableScrollbar(); });
+  window.addEventListener('orientationchange', () => { setTimeout(() => { applyPortraitViewport(); pinTableScrollbar(); }, 100); });
+
+  if (window.visualViewport) {
+    window.visualViewport.addEventListener('resize', pinTableScrollbar);
+    window.visualViewport.addEventListener('scroll', pinTableScrollbar);
+  }
+  setTimeout(pinTableScrollbar, 500);
+})();
+/* ===== END PORTRAIT LAYOUT + PINNED TABLE SCROLLBAR ===== */
+
+/* ===== START NOTES & EVENTS MODAL SCROLLBAR + FULL-WIDTH EVENTS (SAFE TO DELETE) ===== */
+(() => {
+  'use strict';
+  if (window.tdModalScrollAndFit) return;
+  window.tdModalScrollAndFit = true;
+
+  const st = document.createElement('style');
+  st.id = 'td-modal-scroll-css';
+  st.textContent = `
+    /* 1. Fit modal to visible phone screen regardless of zoom */
+    #day-modal.open,
+    #mw-note-modal.open {
+      position: fixed !important;
+      padding: 0 !important;
+      margin: 0 !important;
+      box-sizing: border-box !important;
+    }
+    #day-modal.open .cal-modal-content,
+    #mw-note-modal.open .mw-nm-box {
+      width: 100% !important;
+      height: 100% !important;
+      max-width: 100% !important;
+      max-height: 100% !important;
+      padding: 8px 24px 8px 8px !important;
+      box-sizing: border-box !important;
+      display: flex !important;
+      flex-direction: column !important;
+      overflow: hidden !important;
+    }
+
+    /* 2. Enable smooth touch scrolling on Notes textarea and Events list */
+    #day-note-text,
+    #mw-note-modal textarea,
+    .pl-plan {
+      overflow-y: auto !important;
+      -webkit-overflow-scrolling: touch !important;
+      touch-action: pan-y !important;
+      flex: 1 1 auto !important;
+      min-height: 0 !important;
+    }
+
+    /* 3. Maximize Event input width in vertical & horizontal phone views */
+    .pl-row {
+      display: flex !important;
+      align-items: center !important;
+      gap: 4px !important;
+      padding: 3px 4px !important;
+      width: 100% !important;
+      box-sizing: border-box !important;
+    }
+    .pl-row .pl-t {
+      flex: 0 0 auto !important;
+      width: 3.4em !important;
+      font-size: 0.95rem !important;
+    }
+    .pl-row .pl-in {
+      flex: 1 1 auto !important;
+      width: 100% !important;
+      min-width: 120px !important;
+      padding: 8px 6px !important;
+      font-size: 1.05rem !important;
+    }
+    .pl-row .pa-bell {
+      flex: 0 0 auto !important;
+      padding: 4px 6px !important;
+    }
+    .pl-row .pa-wrap {
+      flex: 0 0 auto !important;
+      font-size: 0.8rem !important;
+    }
+    .pl-row .pa-ub,
+    .pl-row .pa-ui {
+      display: none !important;
+    }
+
+    /* 4. Custom scrollbar inside Notes/Events modal using Table Scroll settings */
+    #td-modal-sb-track {
+      position: fixed;
+      z-index: 2147483645;
+      width: var(--sb-w, 14px);
+      border-radius: 8px;
+      background: var(--sb-track, #555555);
+      opacity: 0.92;
+      touch-action: none;
+      user-select: none;
+      display: none;
+    }
+    #td-modal-sb-thumb {
+      position: absolute;
+      left: 1px;
+      right: 1px;
+      top: 0;
+      min-height: 28px;
+      border-radius: 7px;
+      background: var(--sb-thumb, #6264a7);
+      box-shadow: 0 0 0 1px rgba(255,255,255,.75);
+      cursor: grab;
+    }
+  `;
+  (document.head || document.documentElement).appendChild(st);
+
+  // Create scrollbar track & thumb for modal
+  const mTrack = document.createElement('div');
+  mTrack.id = 'td-modal-sb-track';
+  const mThumb = document.createElement('div');
+  mThumb.id = 'td-modal-sb-thumb';
+  mTrack.appendChild(mThumb);
+
+  const attachTrack = () => (document.body || document.documentElement).appendChild(mTrack);
+  if (document.body) attachTrack();
+  else document.addEventListener('DOMContentLoaded', attachTrack);
+
+  function getActiveScrollTarget() {
+    const dm = document.getElementById('day-modal');
+    if (dm && dm.classList.contains('open')) {
+      return dm.dataset.plMode === 'plan'
+        ? dm.querySelector('.pl-plan')
+        : document.getElementById('day-note-text');
+    }
+    const mm = document.getElementById('mw-note-modal');
+    if (mm && mm.classList.contains('open')) {
+      return mm.dataset.plMode === 'plan'
+        ? mm.querySelector('.pl-plan')
+        : mm.querySelector('textarea');
+    }
+    return null;
+  }
+
+  function syncModalViewportAndScrollbar() {
+    const dm = document.getElementById('day-modal');
+    const mm = document.getElementById('mw-note-modal');
+    const activeModal = (dm && dm.classList.contains('open')) ? dm : ((mm && mm.classList.contains('open')) ? mm : null);
+
+    if (!activeModal) {
+      mTrack.style.display = 'none';
+      return;
+    }
+
+    const vv = window.visualViewport;
+    const left = vv ? vv.offsetLeft : 0;
+    const top = vv ? vv.offsetTop : 0;
+    const width = vv ? vv.width : window.innerWidth;
+    const height = vv ? vv.height : window.innerHeight;
+    const scale = vv ? (vv.scale || 1) : 1;
+
+    // Fit modal exactly to the visible screen at any zoom
+    activeModal.style.setProperty('left', left + 'px', 'important');
+    activeModal.style.setProperty('top', top + 'px', 'important');
+    activeModal.style.setProperty('width', width + 'px', 'important');
+    activeModal.style.setProperty('height', height + 'px', 'important');
+
+    const scroller = getActiveScrollTarget();
+    if (!scroller) {
+      mTrack.style.display = 'none';
+      return;
+    }
+
+    const baseW = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--sb-w')) || 14;
+    const visualW = Math.max(12, baseW / scale);
+    const topPad = 48 / scale;
+    const botPad = 54 / scale;
+    const trackH = Math.max(40, height - topPad - botPad);
+
+    mTrack.style.display = 'block';
+    mTrack.style.left = (left + width - visualW - 2 / scale) + 'px';
+    mTrack.style.top = (top + topPad) + 'px';
+    mTrack.style.width = visualW + 'px';
+    mTrack.style.height = trackH + 'px';
+
+    const maxScroll = Math.max(1, scroller.scrollHeight - scroller.clientHeight);
+    const ratio = Math.min(1, scroller.clientHeight / Math.max(1, scroller.scrollHeight));
+    const thumbH = Math.max(28 / scale, trackH * ratio);
+    const frac = scroller.scrollHeight <= scroller.clientHeight ? 0 : (scroller.scrollTop / maxScroll);
+
+    mThumb.style.height = thumbH + 'px';
+    mThumb.style.top = (frac * (trackH - thumbH)) + 'px';
+  }
+
+  // Dragging the modal scrollbar
+  let dragging = false;
+  function scrubModal(clientY) {
+    const scroller = getActiveScrollTarget();
+    if (!scroller) return;
+    const tr = mTrack.getBoundingClientRect();
+    const thH = mThumb.offsetHeight;
+    const span = Math.max(1, tr.height - thH);
+    const pos = Math.max(0, Math.min(span, clientY - tr.top - thH / 2));
+    const maxScroll = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+    scroller.scrollTop = (pos / span) * maxScroll;
+    syncModalViewportAndScrollbar();
+  }
+
+  mTrack.addEventListener('pointerdown', (e) => {
+    dragging = true;
+    try { mTrack.setPointerCapture(e.pointerId); } catch (_) {}
+    scrubModal(e.clientY);
+  });
+  mTrack.addEventListener('pointermove', (e) => { if (dragging) scrubModal(e.clientY); });
+  mTrack.addEventListener('pointerup', () => { dragging = false; });
+  mTrack.addEventListener('pointercancel', () => { dragging = false; });
+
+  // Sync thumb when scrolling text or events with finger
+  document.addEventListener('scroll', (e) => {
+    if (e.target && (e.target.id === 'day-note-text' || e.target.classList?.contains('pl-plan') || e.target.tagName === 'TEXTAREA')) {
+      syncModalViewportAndScrollbar();
+    }
+  }, true);
+
+  // Watch modal open/close & tab switches
+  const obs = new MutationObserver(() => setTimeout(syncModalViewportAndScrollbar, 30));
+  const startObs = () => obs.observe(document.body, { attributes: true, subtree: true, attributeFilter: ['class', 'data-pl-mode'] });
+  if (document.body) startObs();
+  else document.addEventListener('DOMContentLoaded', startObs);
+
+  if (window.visualViewport) {
+    window.visualViewport.addEventListener('resize', syncModalViewportAndScrollbar);
+    window.visualViewport.addEventListener('scroll', syncModalViewportAndScrollbar);
+  }
+  window.addEventListener('resize', syncModalViewportAndScrollbar);
+})();
+/* ===== END NOTES & EVENTS MODAL SCROLLBAR + FULL-WIDTH EVENTS ===== */
+
+/* ===== START FILES v6: 100% ANDROID PHOTOS & ALL MP3 MELODIES (SAFE TO DELETE) ===== */
+(() => {
+  'use strict';
+  if (window.tdFilesV6) return;
+  window.tdFilesV6 = true;
+
+  const DB_NAME = 'ClockAndroidMediaV6';
+  const STORE = 'files';
+
+  function openDB() {
+    return new Promise((resolve, reject) => {
+      const req = indexedDB.open(DB_NAME, 1);
+      req.onupgradeneeded = () => {
+        if (!req.result.objectStoreNames.contains(STORE)) {
+          req.result.createObjectStore(STORE);
+        }
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error);
+    });
+  }
+
+  async function dbPut(key, val) {
+    const db = await openDB();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(STORE, 'readwrite');
+      tx.objectStore(STORE).put(val, key);
+      tx.oncomplete = () => { db.close(); resolve(); };
+      tx.onerror = tx.onabort = () => { db.close(); reject(tx.error); };
+    });
+  }
+
+  async function dbGet(key) {
+    const db = await openDB();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(STORE, 'readonly');
+      const req = tx.objectStore(STORE).get(key);
+      req.onsuccess = () => { db.close(); resolve(req.result || null); };
+      req.onerror = () => { db.close(); reject(req.error); };
+    });
+  }
+
+  async function dbDel(key) {
+    const db = await openDB();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(STORE, 'readwrite');
+      tx.objectStore(STORE).delete(key);
+      tx.oncomplete = () => { db.close(); resolve(); };
+      tx.onerror = tx.onabort = () => { db.close(); reject(tx.error); };
+    });
+  }
+
+  function fileToDataURL(file) {
+    return new Promise((resolve, reject) => {
+      const r = new FileReader();
+      r.onload = () => resolve(r.result);
+      r.onerror = () => reject(r.error);
+      r.readAsDataURL(file);
+    });
+  }
+
+  const PHOTOS = {
+    'table-bg-file': {
+      dbKey: 'photo-table',
+      styleId: 'global-photo-style',
+      nameId: 'table-bg-name',
+      clearId: 'clear-table-bg-file',
+      maxSide: 1400,
+      css: (u) => `
+        #grid-main, .grid-content, .scroller, .timetable-grid {
+          background-image: url("${u}") !important;
+          background-size: 100% auto !important;
+          background-position: center !important;
+          background-repeat: no-repeat !important;
+        }
+        .day-column:not(.today-col), .day-column:not(.today-col) .cell {
+          background: transparent !important;
+          background-color: transparent !important;
+        }
+        #hours-sidebar, #hours-sidebar .cell {
+          background: var(--table-bg) !important;
+          background-color: var(--table-bg) !important;
+        }`
+    },
+    'clk-bg-file': {
+      dbKey: 'photo-clock',
+      styleId: 'global-clock-photo-style',
+      nameId: 'clk-bg-name',
+      clearId: 'clear-clk-bg-file',
+      maxSide: 900,
+      css: (u) => `
+        #face:not(.clock-blink-active):not([style*="opacity"]) {
+          background-image: url("${u}") !important;
+          background-size: cover !important;
+          background-position: center !important;
+          background-repeat: no-repeat !important;
+        }`
+    }
+  };
+
+  function compressImageDataUrl(rawDataUrl, maxSide) {
+    return new Promise((resolve) => {
+      const img = new Image();
+      img.onload = () => {
+        const scale = Math.min(1, maxSide / Math.max(img.width, img.height));
+        const c = document.createElement('canvas');
+        c.width = Math.max(1, Math.round(img.width * scale));
+        c.height = Math.max(1, Math.round(img.height * scale));
+        const ctx = c.getContext('2d');
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, c.width, c.height);
+        ctx.drawImage(img, 0, 0, c.width, c.height);
+        resolve(c.toDataURL('image/jpeg', 0.82));
+      };
+      img.onerror = () => resolve(rawDataUrl);
+      img.src = rawDataUrl;
+    });
+  }
+
+  function renderPhoto(cfg, dataUrl) {
+    let s = document.getElementById(cfg.styleId);
+    if (!s) {
+      s = document.createElement('style');
+      s.id = cfg.styleId;
+      document.head.appendChild(s);
+    }
+    s.textContent = cfg.css(dataUrl);
+  }
+
+  const mp3Memory = {};
+
+  function getMelodyMeta(inputId) {
+    if (inputId === 'db-file') return { dbKey: 'mp3-alarm-1', msgId: 'db-msg', lsName: 'alarm1-filename' };
+    if (inputId === 'pas-file') return { dbKey: 'mp3-events', msgId: 'pas-msg', lsName: 'pas-filename' };
+    const m = /^db(\d+)-file$/.exec(inputId);
+    if (m && m.at(1)) return { dbKey: 'mp3-alarm-' + m.at(1), msgId: 'db' + m.at(1) + '-msg', lsName: 'alarm' + m.at(1) + '-filename' };
+    return null;
+  }
+
+  const origPlay = HTMLAudioElement.prototype.play;
+  HTMLAudioElement.prototype.play = function (...args) {
+    try {
+      if (this === window.globalAlarmAudio) {
+        const mode = document.getElementById('audio-source-mode')?.value || localStorage.getItem('audio-source-mode-val');
+        if (mode === 'base64' && mp3Memory['mp3-alarm-1'] && this.src !== mp3Memory['mp3-alarm-1']) {
+          this.src = mp3Memory['mp3-alarm-1'];
+        }
+      } else if (this === window.audio2) {
+        if (mp3Memory['mp3-alarm-2'] && this.src !== mp3Memory['mp3-alarm-2']) {
+          this.src = mp3Memory['mp3-alarm-2'];
+        }
+      } else {
+        let matchedAlarm = false;
+        for (let i = 3; i <= 20; i++) {
+          if (this === window[`audio${i}`]) {
+            matchedAlarm = true;
+            if (mp3Memory['mp3-alarm-' + i] && this.src !== mp3Memory['mp3-alarm-' + i]) {
+              this.src = mp3Memory['mp3-alarm-' + i];
+            }
+            break;
+          }
+        }
+        if (!matchedAlarm && this.loop && mp3Memory['mp3-events'] && this.src !== mp3Memory['mp3-events']) {
+          this.src = mp3Memory['mp3-events'];
+        }
+      }
+    } catch (_) {}
+    return origPlay.apply(this, args);
+  };
+
+  window.addEventListener('change', async (e) => {
+    const inp = e.target;
+    if (!inp || inp.tagName !== 'INPUT' || inp.type !== 'file') return;
+
+    const pCfg = PHOTOS[inp.id];
+    if (pCfg) {
+      e.stopImmediatePropagation();
+      const file = inp.files && inp.files.item(0);
+      if (!file) return;
+      try {
+        const rawUrl = await fileToDataURL(file);
+        const finalUrl = await compressImageDataUrl(rawUrl, pCfg.maxSide);
+        await dbPut(pCfg.dbKey, finalUrl);
+        renderPhoto(pCfg, finalUrl);
+        const lbl = document.getElementById(pCfg.nameId);
+        if (lbl) lbl.textContent = file.name;
+      } catch (err) {
+        alert('Photo error: ' + (err.message || err));
+      }
+      return;
+    }
+
+    const mMeta = getMelodyMeta(inp.id);
+    if (mMeta) {
+      e.stopImmediatePropagation();
+      const file = inp.files && inp.files.item(0);
+      if (!file) return;
+      try {
+        const dataUrl = await fileToDataURL(file);
+        await dbPut(mMeta.dbKey, dataUrl);
+        mp3Memory[mMeta.dbKey] = dataUrl;
+        const labelText = '✅ ' + file.name;
+        localStorage.setItem(mMeta.lsName, labelText);
+        const msgEl = document.getElementById(mMeta.msgId);
+        if (msgEl) {
+          msgEl.textContent = labelText;
+          msgEl.style.color = '#2ecc71';
+        }
+      } catch (err) {
+        alert('MP3 error: ' + (err.message || err));
+      }
+    }
+  }, true);
+
+  document.addEventListener('click', (e) => {
+    const id = e.target && e.target.id;
+    if (!id) return;
+    Object.values(PHOTOS).forEach((cfg) => {
+      if (id === cfg.clearId) {
+        dbDel(cfg.dbKey).catch(() => {});
+        document.getElementById(cfg.styleId)?.remove();
+        const lbl = document.getElementById(cfg.nameId);
+        if (lbl) lbl.textContent = '';
+      }
+    });
+  }, true);
+
+  async function restoreAll() {
+    for (const cfg of Object.values(PHOTOS)) {
+      const savedUrl = await dbGet(cfg.dbKey).catch(() => null);
+      if (savedUrl) renderPhoto(cfg, savedUrl);
+    }
+    const keys = ['mp3-alarm-1', 'mp3-alarm-2', 'mp3-events'];
+    for (let i = 3; i <= 20; i++) keys.push('mp3-alarm-' + i);
+    for (const k of keys) {
+      const dataUrl = await dbGet(k).catch(() => null);
+      if (dataUrl) mp3Memory[k] = dataUrl;
+    }
+  }
+
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', restoreAll);
+  else restoreAll();
+})();
+/* ===== END FILES v6 ===== */
+
+/* ===== START ANDROID EXPORT/IMPORT FIX v4 (SAFE TO DELETE) ===== */
+(() => {
+  'use strict';
+  if (window.tdAndroidDirectFileV4) return;
+  window.tdAndroidDirectFileV4 = true;
 
   if (!Blob.prototype.text) {
     Blob.prototype.text = function () {
@@ -2990,7 +3285,7 @@ document.addEventListener("DOMContentLoaded", () => {
     };
   }
 
-  // 1) Fix Import picker immediately on startup so Android shows .json files from PC
+  // 1) Make Android file picker show .json files from PC
   const fixPicker = () => {
     const inp = document.getElementById('td-xfer-file');
     if (inp) inp.setAttribute('accept', '*/*');
@@ -2998,6 +3293,38 @@ document.addEventListener("DOMContentLoaded", () => {
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', () => setTimeout(fixPicker, 700));
   else setTimeout(fixPicker, 700);
   setInterval(fixPicker, 3000);
+
+  function showManualFallback(filename, json) {
+    document.getElementById('td-ax-fallback')?.remove();
+    const box = document.createElement('div');
+    box.id = 'td-ax-fallback';
+    box.style.cssText = 'position:fixed;inset:0;z-index:2147483647;background:rgba(0,0,0,.8);display:flex;align-items:center;justify-content:center;padding:12px;font-family:sans-serif;';
+    box.innerHTML = `
+      <div style="background:#fff;color:#000;width:100%;max-width:480px;border-radius:8px;padding:14px;display:flex;flex-direction:column;gap:8px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;">
+          <b>Save Export Data (${filename})</b>
+          <button type="button" id="td-ax-fb-close" style="font-size:22px;border:none;background:none;">&times;</button>
+        </div>
+        <div style="font-size:12px;color:#333;">Android blocked direct folder write. Tap <b>Share File</b> (to Total Commander / Drive) or <b>Copy All</b>:</div>
+        <textarea id="td-ax-fb-ta" rows="7" style="width:100%;box-sizing:border-box;font-family:monospace;font-size:11px;">${json}</textarea>
+        <div style="display:flex;gap:8px;">
+          <button type="button" id="td-ax-fb-share" style="flex:1;padding:10px;background:#2ecc71;color:#fff;border:none;border-radius:4px;font-weight:bold;">Share Text</button>
+          <button type="button" id="td-ax-fb-copy" style="flex:1;padding:10px;background:#6264a7;color:#fff;border:none;border-radius:4px;font-weight:bold;">Copy All</button>
+        </div>
+      </div>
+    `;
+    document.body.appendChild(box);
+    box.querySelector('#td-ax-fb-close').onclick = () => box.remove();
+    box.querySelector('#td-ax-fb-copy').onclick = () => {
+      const ta = box.querySelector('#td-ax-fb-ta');
+      ta.select();
+      document.execCommand('copy');
+      alert('Copied! Paste into a .json or .txt file on your PC.');
+    };
+    box.querySelector('#td-ax-fb-share').onclick = () => {
+      if (navigator.share) navigator.share({ title: filename, text: json }).catch(() => {});
+    };
+  }
 
   // 2) Intercept Export on Android
   document.addEventListener('click', async (e) => {
@@ -3084,77 +3411,10 @@ document.addEventListener("DOMContentLoaded", () => {
       } catch (_) {}
     }
 
-    // Attempt 3: Android native Share sheet (saves to Downloads / Drive / Total Commander)
-    try {
-      const file = new File([json], filename, { type: 'text/plain' });
-      if (navigator.canShare && navigator.canShare({ files: [file] })) {
-        await navigator.share({ files: [file], title: filename });
-        localStorage.setItem('td-sync-base', JSON.stringify(values));
-        if (status) status.textContent = '✅ Shared: ' + filename;
-        return;
-      }
-    } catch (_) {}
-
-    if (status) status.textContent = '❌ Export blocked by Android storage permissions';
+    // Attempt 3: Show fallback dialog with Share & Copy so export never fails silently
+    localStorage.setItem('td-sync-base', JSON.stringify(values));
+    if (status) status.textContent = '⚠️ Folder write restricted — use Share/Copy popup';
+    showManualFallback(filename, json);
   }, true);
 })();
-/* ===== END ANDROID EXPORT/IMPORT FIX v3 ===== */
-
-
-/* ===== START BLOCK 5: PHONE WIDGET TOUCH-TO-FRONT PRIORITY (SAFE TO DELETE) ===== */
-(() => {
-  'use strict';
-  if (window.tdPhoneWidgetZ || !/Android/i.test(navigator.userAgent)) return;
-  window.tdPhoneWidgetZ = true;
-
-  let topZ = 1000;
-  const WIDGETS = '#master-widget, #mw-widget, #pl-next';
-
-  document.addEventListener('touchstart', (e) => {
-    const w = e.target && e.target.closest && e.target.closest(WIDGETS);
-    if (w) {
-      w.style.setProperty('z-index', String(++topZ), 'important');
-    }
-  }, { capture: true, passive: true });
-})();
-/* ===== END BLOCK 5 ===== */
-
-/* ===== START PORTRAIT LANDSCAPE-LAYOUT LOCK (SAFE TO DELETE) ===== */
-(() => {
-  'use strict';
-  if (window.tdPortraitLandscapeLock) return;
-  window.tdPortraitLandscapeLock = true;
-
-  const TARGET_WIDTH = 850; // Same layout width as horizontal phone view
-
-  function applyPortraitViewport() {
-    const vp = document.querySelector('meta[name="viewport"]');
-    if (!vp) return;
-
-    const isPortrait = window.innerHeight > window.innerWidth && window.screen.width < 768;
-    if (isPortrait) {
-      vp.setAttribute('content', `width=${TARGET_WIDTH}, user-scalable=yes`);
-    } else {
-      vp.setAttribute('content', 'width=device-width, initial-scale=1.0, user-scalable=yes');
-    }
-  }
-
-  // Fallback CSS in case WebView ignores dynamic meta viewport changes
-  const st = document.createElement('style');
-  st.id = 'td-portrait-lock-css';
-  st.textContent = `
-    @media (orientation: portrait) and (max-width: 767px) {
-      html, body, .view-area {
-        min-width: ${TARGET_WIDTH}px !important;
-        overflow-x: auto !important;
-        -webkit-overflow-scrolling: touch;
-      }
-    }
-  `;
-  (document.head || document.documentElement).appendChild(st);
-
-  applyPortraitViewport();
-  window.addEventListener('resize', applyPortraitViewport);
-  window.addEventListener('orientationchange', applyPortraitViewport);
-})();
-/* ===== END PORTRAIT LANDSCAPE-LAYOUT LOCK ===== */
+/* ===== END ANDROID EXPORT/IMPORT FIX v4 ===== */

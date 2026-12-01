@@ -1,7 +1,10 @@
-
+# ==============================================================================
+# PART 1: ORIGINAL WORKFLOW (AUTOMATICALLY RUNS ON GIT PUSH)
+# ==============================================================================
 name: Build APK
 
 on:
+  push:
   workflow_dispatch:
 
 jobs:
@@ -57,11 +60,13 @@ jobs:
           name: clock-apk
           path: android/app/build/outputs/apk/debug/app-debug.apk
 
-      # ===== START: DOWNLOAD FOLDER + PERMANENT APK UPDATE (SAFE TO DELETE) =====
-      - name: Add Filesystem, Version, and Sign APK
+# ==============================================================================
+# PART 2: APP UPDATES, PHOTOS/MP3 PERMISSIONS & DOWNLOAD EXPORT (SAFE TO DELETE)
+# ==============================================================================
+      - name: Add Filesystem, Media Permissions, Version, and Permanent Key
         run: |
           npm i --no-save @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6 @capacitor/filesystem@6
-          sed -i 's/<application /<uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" \/>\n    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" \/>\n    <application /' android/app/src/main/AndroidManifest.xml
+          sed -i 's/<application /<uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" \/>\n    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" \/>\n    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" \/>\n    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" \/>\n    <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" \/>\n    <application android:requestLegacyExternalStorage="true" /' android/app/src/main/AndroidManifest.xml
           npx cap sync android
 
           sed -i "s/versionCode 1/versionCode ${{ github.run_number }}/" android/app/build.gradle
@@ -95,4 +100,6 @@ jobs:
           name: clock-apk
           path: android/app/build/outputs/apk/debug/app-debug.apk
           overwrite: true
-      # ===== END: DOWNLOAD FOLDER + PERMANENT APK UPDATE =====
+# ==============================================================================
+# END PART 2
+# ==============================================================================
