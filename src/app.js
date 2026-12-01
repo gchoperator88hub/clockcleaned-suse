@@ -3029,6 +3029,13 @@ document.addEventListener("DOMContentLoaded", () => {
   if (window.tdFilesV7) return;
   window.tdFilesV7 = true;
 
+  // Prevent PHONE FIXES v3 from corrupting MP3 files with DataTransfer on Android
+  window.addEventListener('change', (e) => {
+    if (e.target && e.target.type === 'file' && /^(db\d*-file|pas-file)$/.test(e.target.id)) {
+      e.__tdCopied = true;
+    }
+  }, true);
+
   const DB_NAME = 'ClockMediaV7';
   const STORE = 'files';
 
@@ -3163,7 +3170,7 @@ document.addEventListener("DOMContentLoaded", () => {
   }
 
   // ---------- 2) MP3 MELODIES (Raw ArrayBuffer in IndexedDB -> Blob URL on play) ----------
-  const mp3Buffers = {}; // { key: { buf: ArrayBuffer, type: string } }
+  const mp3Buffers = {};
   const mp3BlobUrls = {};
 
   function getBlobUrl(key) {
@@ -3225,12 +3232,12 @@ document.addEventListener("DOMContentLoaded", () => {
     return origPlay.apply(this, args);
   };
 
-  // ---------- 3) FILE INPUT HANDLERS (Runs before PHONE FIXES v3) ----------
+  // ---------- 3) FILE INPUT HANDLERS ----------
   window.addEventListener('click', (e) => {
     const inp = e.target;
     if (!inp || inp.tagName !== 'INPUT' || inp.type !== 'file') return;
     if (PHOTOS[inp.id] || getMelodyMeta(inp.id)) {
-      inp.setAttribute('accept', '*/*'); // Ensures Android picker lets you select any MP3/photo file
+      inp.setAttribute('accept', '*/*');
     }
   }, true);
 
@@ -3327,11 +3334,11 @@ document.addEventListener("DOMContentLoaded", () => {
 })();
 /* ===== END FILES v7 ===== */
 
-/* ===== START ANDROID EXPORT/IMPORT FIX v5 (SAFE TO DELETE) ===== */
+/* ===== START ANDROID EXPORT/IMPORT FIX v6 (SAFE TO DELETE) ===== */
 (() => {
   'use strict';
-  if (window.tdAndroidDirectFileV5) return;
-  window.tdAndroidDirectFileV5 = true;
+  if (window.tdAndroidDirectFileV6) return;
+  window.tdAndroidDirectFileV6 = true;
 
   const readFileText = (file) => new Promise((resolve, reject) => {
     const r = new FileReader();
@@ -3340,28 +3347,31 @@ document.addEventListener("DOMContentLoaded", () => {
     r.readAsText(file, 'UTF-8');
   });
 
-  // 1) Make Android file picker show .json files from PC
+  // 1) Ensure Android file picker always shows .json and .txt files
   const fixPicker = () => {
     const inp = document.getElementById('td-xfer-file');
-    if (inp) inp.setAttribute('accept', '*/*');
+    if (inp && inp.getAttribute('accept') !== '*/*') {
+      inp.setAttribute('accept', '*/*');
+    }
   };
-  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', () => setTimeout(fixPicker, 700));
-  else setTimeout(fixPicker, 700);
-  setInterval(fixPicker, 3000);
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', () => setTimeout(fixPicker, 600));
+  else setTimeout(fixPicker, 600);
+  setInterval(fixPicker, 2500);
 
-  function showManualFallback(filename, json) {
+  function showManualFallback(filename, json, reason) {
     document.getElementById('td-ax-fallback')?.remove();
     const box = document.createElement('div');
     box.id = 'td-ax-fallback';
-    box.style.cssText = 'position:fixed;inset:0;z-index:2147483647;background:rgba(0,0,0,.8);display:flex;align-items:center;justify-content:center;padding:12px;font-family:sans-serif;';
+    box.style.cssText = 'position:fixed;inset:0;z-index:2147483647;background:rgba(0,0,0,.85);display:flex;align-items:center;justify-content:center;padding:12px;font-family:sans-serif;';
     box.innerHTML = `
       <div style="background:#fff;color:#000;width:100%;max-width:480px;border-radius:8px;padding:14px;display:flex;flex-direction:column;gap:8px;">
         <div style="display:flex;justify-content:space-between;align-items:center;">
           <b>Save Export Data (${filename})</b>
-          <button type="button" id="td-ax-fb-close" style="font-size:22px;border:none;background:none;">&times;</button>
+          <button type="button" id="td-ax-fb-close" style="font-size:24px;border:none;background:none;cursor:pointer;">&times;</button>
         </div>
-        <div style="font-size:12px;color:#333;">Tap <b>Share Text</b> (to Total Commander / Drive) or <b>Copy All</b>:</div>
-        <textarea id="td-ax-fb-ta" rows="7" style="width:100%;box-sizing:border-box;font-family:monospace;font-size:11px;">${json}</textarea>
+        <div style="font-size:12px;color:#b00;">Reason: ${reason || 'Folder write restricted'}</div>
+        <div style="font-size:12px;color:#333;">Tap <b>Share Text</b> (to Total Commander / Drive / Notes) or <b>Copy All</b>:</div>
+        <textarea id="td-ax-fb-ta" rows="6" style="width:100%;box-sizing:border-box;font-family:monospace;font-size:11px;">${json}</textarea>
         <div style="display:flex;gap:8px;">
           <button type="button" id="td-ax-fb-share" style="flex:1;padding:10px;background:#2ecc71;color:#fff;border:none;border-radius:4px;font-weight:bold;">Share Text</button>
           <button type="button" id="td-ax-fb-copy" style="flex:1;padding:10px;background:#6264a7;color:#fff;border:none;border-radius:4px;font-weight:bold;">Copy All</button>
@@ -3381,8 +3391,8 @@ document.addEventListener("DOMContentLoaded", () => {
     };
   }
 
-  // 2) Intercept IMPORT file change on Android so PC files always read and merge cleanly
-  document.addEventListener('change', async (e) => {
+  // 2) Intercept IMPORT file selection on Android
+  window.addEventListener('change', async (e) => {
     const inp = e.target;
     if (!inp || inp.id !== 'td-xfer-file' || !/Android/i.test(navigator.userAgent)) return;
 
@@ -3393,6 +3403,8 @@ document.addEventListener("DOMContentLoaded", () => {
     e.stopImmediatePropagation();
 
     const status = document.getElementById('td-xfer-status');
+    if (status) status.textContent = 'Reading ' + file.name + '...';
+
     try {
       const rawText = await readFileText(file);
       const parsed = JSON.parse(rawText.trim());
@@ -3420,7 +3432,7 @@ document.addEventListener("DOMContentLoaded", () => {
         if (k === 'calendar_notes') {
           const localNotes = JSON.parse(localStorage.getItem('calendar_notes') || '{}');
           const remoteNotes = JSON.parse(rec.v || '{}');
-          const merged = { ...localNotes, ...remoteNotes }; // PC notes overwrite same day, keep all other phone days
+          const merged = { ...localNotes, ...remoteNotes };
           localStorage.setItem('calendar_notes', JSON.stringify(merged));
           notesCount = Object.keys(remoteNotes).length;
         } else if (k === 'calendar_planner') {
@@ -3444,13 +3456,13 @@ document.addEventListener("DOMContentLoaded", () => {
       inp.value = '';
       setTimeout(() => location.reload(), 900);
     } catch (err) {
-      if (status) status.textContent = '❌ Import read error: ' + (err.message || err);
+      if (status) status.textContent = '❌ Import error: ' + (err.message || err);
       inp.value = '';
     }
   }, true);
 
   // 3) Intercept EXPORT on Android
-  document.addEventListener('click', async (e) => {
+  window.addEventListener('click', async (e) => {
     const target = e.target;
     if (!target || !target.closest) return;
 
@@ -3499,12 +3511,14 @@ document.addEventListener("DOMContentLoaded", () => {
     });
 
     const fs = window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.Filesystem;
+    let lastErr = 'Capacitor Filesystem not loaded';
 
     if (fs) {
       if (fs.requestPermissions) {
         try { await fs.requestPermissions(); } catch (_) {}
       }
 
+      // Attempt 1: Public Download folder
       try {
         await fs.writeFile({
           path: 'Download/' + filename,
@@ -3516,8 +3530,11 @@ document.addEventListener("DOMContentLoaded", () => {
         localStorage.setItem('td-sync-base', JSON.stringify(values));
         if (status) status.textContent = '✅ Saved to Phone/Download/' + filename;
         return;
-      } catch (_) {}
+      } catch (e1) {
+        lastErr = (e1 && e1.message) || String(e1);
+      }
 
+      // Attempt 2: Public Documents folder
       try {
         await fs.writeFile({
           path: filename,
@@ -3529,89 +3546,95 @@ document.addEventListener("DOMContentLoaded", () => {
         localStorage.setItem('td-sync-base', JSON.stringify(values));
         if (status) status.textContent = '✅ Saved to Phone/Documents/' + filename;
         return;
-      } catch (_) {}
+      } catch (e2) {
+        lastErr += ' | ' + ((e2 && e2.message) || String(e2));
+      }
     }
 
+    // Attempt 3: Show fallback dialog with Share & Copy + exact reason
     localStorage.setItem('td-sync-base', JSON.stringify(values));
-    if (status) status.textContent = '⚠️ Folder write restricted — use Share/Copy popup';
-    showManualFallback(filename, json);
+    if (status) status.textContent = '⚠️ ' + lastErr;
+    showManualFallback(filename, json, lastErr);
   }, true);
 })();
-/* ===== END ANDROID EXPORT/IMPORT FIX v5 ===== */
+/* ===== END ANDROID EXPORT/IMPORT FIX v6 ===== */
 
-/* ===== START PINNED GEAR BUTTON & SETTINGS PANEL ON PHONE (SAFE TO DELETE) ===== */
+/* ===== START FIXED GEAR BUTTON & SETTINGS PANEL (SAFE TO DELETE) ===== */
 (() => {
   'use strict';
-  if (window.tdPinnedSettings || !/Android/i.test(navigator.userAgent)) return;
-  window.tdPinnedSettings = true;
+  if (window.tdFixedSettingsV2 || !/Android/i.test(navigator.userAgent)) return;
+  window.tdFixedSettingsV2 = true;
 
-  function syncSettingsViewport() {
+  const st = document.createElement('style');
+  st.textContent = `
+    #panel:not(.open) {
+      display: none !important;
+    }
+    #panel.open {
+      display: block !important;
+      transform: none !important;
+      transition: none !important;
+    }
+  `;
+  (document.head || document.documentElement).appendChild(st);
+
+  function syncSettings() {
     const btn = document.querySelector('.gear-btn');
     const panel = document.getElementById('panel');
     const vv = window.visualViewport;
-    if (!vv) return;
+    const left = vv ? vv.offsetLeft : 0;
+    const top = vv ? vv.offsetTop : 0;
+    const width = vv ? vv.width : window.innerWidth;
+    const height = vv ? vv.height : window.innerHeight;
+    const scale = vv ? (vv.scale || 1) : 1;
 
-    const left = vv.offsetLeft;
-    const top = vv.offsetTop;
-    const width = vv.width;
-    const height = vv.height;
-    const scale = vv.scale || 1;
-
-    // 1. Keep gear button visible in the bottom-right corner of the visible screen at any zoom
     if (btn) {
-      const btnSize = Math.max(24, 44 / scale);
-      const pad = Math.max(6, 12 / scale);
+      const size = Math.max(20, Math.round(32 / scale));
+      const pad = Math.max(4, Math.round(8 / scale));
       btn.style.setProperty('position', 'fixed', 'important');
       btn.style.setProperty('right', 'auto', 'important');
       btn.style.setProperty('bottom', 'auto', 'important');
-      btn.style.setProperty('left', (left + width - btnSize - pad) + 'px', 'important');
-      btn.style.setProperty('top', (top + height - btnSize - pad) + 'px', 'important');
-      btn.style.setProperty('width', btnSize + 'px', 'important');
-      btn.style.setProperty('height', btnSize + 'px', 'important');
+      btn.style.setProperty('left', (left + width - size - pad) + 'px', 'important');
+      btn.style.setProperty('top', (top + height - size - pad) + 'px', 'important');
+      btn.style.setProperty('width', size + 'px', 'important');
+      btn.style.setProperty('height', size + 'px', 'important');
+      btn.style.setProperty('font-size', Math.max(12, Math.round(18 / scale)) + 'px', 'important');
+      btn.style.setProperty('padding', '0', 'important');
       btn.style.setProperty('z-index', '2147483640', 'important');
     }
 
-    // 2. Keep opened settings panel fitted inside the visible phone screen at any zoom
-    if (panel) {
-      if (panel.classList.contains('open')) {
-        const panelW = Math.min(width, Math.max(260 / scale, width * 0.92));
-        panel.style.setProperty('position', 'fixed', 'important');
-        panel.style.setProperty('right', 'auto', 'important');
-        panel.style.setProperty('bottom', 'auto', 'important');
-        panel.style.setProperty('left', (left + width - panelW) + 'px', 'important');
-        panel.style.setProperty('top', top + 'px', 'important');
-        panel.style.setProperty('width', panelW + 'px', 'important');
-        panel.style.setProperty('max-width', width + 'px', 'important');
-        panel.style.setProperty('height', height + 'px', 'important');
-        panel.style.setProperty('max-height', height + 'px', 'important');
-        panel.style.setProperty('overflow-y', 'auto', 'important');
-        panel.style.setProperty('box-sizing', 'border-box', 'important');
-        panel.style.setProperty('z-index', '2147483641', 'important');
-      } else {
-        panel.style.removeProperty('left');
-        panel.style.removeProperty('top');
-        panel.style.removeProperty('width');
-        panel.style.removeProperty('height');
-      }
+    if (panel && panel.classList.contains('open')) {
+      const panelW = Math.min(width, Math.max(240 / scale, width * 0.92));
+      panel.style.setProperty('position', 'fixed', 'important');
+      panel.style.setProperty('right', 'auto', 'important');
+      panel.style.setProperty('bottom', 'auto', 'important');
+      panel.style.setProperty('left', (left + width - panelW) + 'px', 'important');
+      panel.style.setProperty('top', top + 'px', 'important');
+      panel.style.setProperty('width', panelW + 'px', 'important');
+      panel.style.setProperty('max-width', width + 'px', 'important');
+      panel.style.setProperty('height', height + 'px', 'important');
+      panel.style.setProperty('max-height', height + 'px', 'important');
+      panel.style.setProperty('overflow-y', 'auto', 'important');
+      panel.style.setProperty('box-sizing', 'border-box', 'important');
+      panel.style.setProperty('z-index', '2147483641', 'important');
     }
   }
 
-  // Re-sync whenever panel opens/closes, screen zooms, or user scrolls
-  document.addEventListener('click', () => setTimeout(syncSettingsViewport, 20), true);
+  document.addEventListener('click', () => setTimeout(syncSettings, 10), true);
   if (window.visualViewport) {
-    window.visualViewport.addEventListener('resize', syncSettingsViewport);
-    window.visualViewport.addEventListener('scroll', syncSettingsViewport);
+    window.visualViewport.addEventListener('resize', syncSettings);
+    window.visualViewport.addEventListener('scroll', syncSettings);
   }
-  window.addEventListener('resize', syncSettingsViewport);
+  window.addEventListener('resize', syncSettings);
 
-  const start = () => {
-    syncSettingsViewport();
+  const init = () => {
+    syncSettings();
     const panel = document.getElementById('panel');
     if (panel) {
-      new MutationObserver(syncSettingsViewport).observe(panel, { attributes: true, attributeFilter: ['class'] });
+      new MutationObserver(syncSettings).observe(panel, { attributes: true, attributeFilter: ['class'] });
     }
   };
-  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start);
-  else start();
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
+  else init();
 })();
-/* ===== END PINNED GEAR BUTTON & SETTINGS PANEL ON PHONE ===== */
+/* ===== END FIXED GEAR BUTTON & SETTINGS PANEL ===== */

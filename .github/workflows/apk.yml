@@ -61,13 +61,28 @@ jobs:
           path: android/app/build/outputs/apk/debug/app-debug.apk
 
 # ==============================================================================
-# PART 2: APP UPDATES, PHOTOS/MP3 PERMISSIONS & DOWNLOAD EXPORT (SAFE TO DELETE)
+# PART 2: FULL STORAGE PERMISSIONS, DOWNLOAD EXPORT & IN-PLACE UPDATES
 # ==============================================================================
-      - name: Add Filesystem, Media Permissions, Version, and Permanent Key
+      - name: Configure Storage Permissions, Version, and Permanent Key
         run: |
           npm i --no-save @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6 @capacitor/filesystem@6
-          sed -i 's/<application /<uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" \/>\n    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" \/>\n    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" \/>\n    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" \/>\n    <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" \/>\n    <application android:requestLegacyExternalStorage="true" /' android/app/src/main/AndroidManifest.xml
           npx cap sync android
+
+          # Set targetSdkVersion to 28 so Android allows full Download/Media file access
+          sed -i 's/targetSdkVersion = [0-9]*/targetSdkVersion = 28/' android/variables.gradle
+
+          # Inject Storage & Media permissions directly before <application
+          python3 -c '
+          p = "android/app/src/main/AndroidManifest.xml"
+          s = open(p).read()
+          perms = """    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" />
+              <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" />
+              <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
+              <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
+          """
+          s = s.replace("<application", perms + "    <application", 1)
+          open(p, "w").write(s)
+          '
 
           sed -i "s/versionCode 1/versionCode ${{ github.run_number }}/" android/app/build.gradle
           sed -i "s/versionName \"1.0\"/versionName \"1.0.${{ github.run_number }}\"/" android/app/build.gradle
