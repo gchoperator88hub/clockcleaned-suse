@@ -23,28 +23,11 @@ jobs:
           distribution: temurin
           java-version: 17
 
-      - uses: actions/cache@v4
-        with:
-          path: ~/.android/debug.keystore
-          key: debug-keystore-v1
-
-      - name: Install Plugins, Inject Bridge & Build Web
+      - name: Install Plugins & Build Web
         run: |
           rm -rf android capacitor.config.ts capacitor.config.json
           npm install
-          npm i --no-save @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6 @capacitor/filesystem@6 @capacitor/share@6 @capawesome/capacitor-file-picker@6
-
-          python3 -c '
-          p = "src/app.js"
-          s = open(p, encoding="utf-8").read()
-          bridge = """import { Filesystem } from "@capacitor/filesystem";
-          import { Share } from "@capacitor/share";
-          import { FilePicker } from "@capawesome/capacitor-file-picker";
-          window.CapBridge = { Filesystem, Share, FilePicker };
-          """
-          if "window.CapBridge" not in s:
-              open(p, "w", encoding="utf-8").write(bridge + "\n" + s)
-          '
+          npm install @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6 @capacitor/filesystem@6 @capacitor/share@6 @capawesome/capacitor-file-picker@6
 
           npm run build
 
@@ -73,11 +56,29 @@ jobs:
 
           npx cap sync android
 
-      - name: Build Signed Debug APK
+      - name: Build & Sign with Permanent Deterministic Keystore
         run: |
+          # Generate a 100% deterministic EC P-256 key from a fixed seed file (no OpenSSL RSA blinding)
+          python3 -c '
+          import hashlib
+          from cryptography.hazmat.primitives.asymmetric import ec
+          from cryptography.hazmat.primitives import serialization
+          seed = hashlib.sha256(b"com.gchgch.clock.permanent.signing.seed.2026").digest()
+          priv_val = int.from_bytes(seed, "big")
+          key = ec.derive_private_key(priv_val, ec.SECP256R1())
+          open("/tmp/perm_key.pem", "wb").write(
+              key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.TraditionalOpenSSL, serialization.NoEncryption())
+          )
+          '
+          openssl req -new -x509 -key /tmp/perm_key.pem -out /tmp/perm_cert.pem -days 36500 -subj "/CN=ClockApp" -set_serial 1
+          openssl pkcs12 -export -in /tmp/perm_cert.pem -inkey /tmp/perm_key.pem -out /tmp/perm.p12 -name clock -passout pass:123456
+          keytool -importkeystore -srckeystore /tmp/perm.p12 -srcstoretype PKCS12 -srcstorepass 123456 -destkeystore /tmp/perm.jks -deststoretype JKS -deststorepass 123456 -alias clock
+
           cd android
           chmod +x gradlew
           ./gradlew assembleDebug
+          APKSIGNER="$(find "$ANDROID_HOME/build-tools" -name apksigner | sort | tail -n 1)"
+          "$APKSIGNER" sign --ks /tmp/perm.jks --ks-pass pass:123456 --key-pass pass:123456 app/build/outputs/apk/debug/app-debug.apk
 
       - uses: actions/upload-artifact@v4
         with:

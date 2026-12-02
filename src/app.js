@@ -3395,13 +3395,30 @@ document.addEventListener("DOMContentLoaded", () => {
 })();
 /* ===== END FILES v8 ===== */
 
-/* ===== START ANDROID EXPORT/IMPORT FIX v8 (ADDITIVE MERGE) ===== */
+/* ===== START ANDROID EXPORT/IMPORT FIX v9 (PC MASTER / PHONE SECONDARY) ===== */
 (() => {
   'use strict';
-  if (window.tdAndroidDirectFileV8) return;
-  window.tdAndroidDirectFileV8 = true;
+  if (window.tdAndroidDirectFileV9) return;
+  window.tdAndroidDirectFileV9 = true;
 
   const isAndroid = /Android/i.test(navigator.userAgent);
+
+  // Register Capacitor native plugins directly from the global Capacitor bridge (no bundler import needed)
+  function getCapPlugin(name) {
+    try {
+      if (window.CapBridge && window.CapBridge[name]) return window.CapBridge[name];
+      if (window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins[name]) {
+        return window.Capacitor.Plugins[name];
+      }
+      if (window.Capacitor && typeof window.Capacitor.registerPlugin === 'function') {
+        const p = window.Capacitor.registerPlugin(name);
+        window.CapBridge = window.CapBridge || {};
+        window.CapBridge[name] = p;
+        return p;
+      }
+    } catch (_) {}
+    return null;
+  }
 
   function decodeBase64Utf8(b64) {
     const clean = b64.includes(',') ? b64.split(',')[1] : b64;
@@ -3411,8 +3428,50 @@ document.addEventListener("DOMContentLoaded", () => {
     return new TextDecoder('utf-8').decode(bytes);
   }
 
-  // Additive merge: never deletes existing PC/phone data; fills empty slots/days and appends same-day notes
-  function additiveImportJson(rawText) {
+  function buildExportPayload(forAndroid) {
+    const now = new Date();
+    const SKIP = [
+      /^td-sync-/,
+      /^alarm\d*-(v|snz|abs-start|start-moment|triggered-moment)$/,
+      /^alarm-in$/,
+      /^(w_left|w_top)$/,
+      /^eco_mode_active$/
+    ];
+    const always = /^(calendar_notes|calendar_planner)$/;
+    let lw = {};
+    try { lw = JSON.parse(localStorage.getItem('td-sync-lw') || '{}') || {}; } catch (_) {}
+
+    const values = {};
+    const keys = {};
+
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (SKIP.some((r) => r.test(k))) continue;
+      // Phone NEVER exports settings to PC—only notes and planner events
+      if (forAndroid && !always.test(k)) continue;
+      const v = localStorage.getItem(k);
+      if (v == null || (v.length > 300000 && !always.test(k))) continue;
+      values[k] = v;
+      keys[k] = { v, t: lw[k] || now.getTime() };
+    }
+
+    return {
+      values,
+      json: JSON.stringify({
+        app: 'clock-data',
+        v: 1,
+        source: forAndroid ? 'phone' : 'pc',
+        exported: now.toISOString(),
+        keys
+      })
+    };
+  }
+
+  // PC is Master, Phone is Secondary:
+  // - Notes: never deleted; fills empty days, appends below existing text if same day
+  // - Events: never deleted; fills empty 30-min slots, updates slot only if same 30-min time slot
+  // - Settings: imported ONLY on Phone (from PC); PC never imports settings from Phone
+  function syncImportJson(rawText) {
     let parsed;
     try {
       parsed = JSON.parse(rawText.trim());
@@ -3432,8 +3491,8 @@ document.addEventListener("DOMContentLoaded", () => {
     ];
 
     let notesAdded = 0;
-    let eventsAdded = 0;
-    let settingsAdded = 0;
+    let eventsChanged = 0;
+    let settingsUpdated = 0;
 
     Object.entries(parsed.keys).forEach(([k, rec]) => {
       if (SKIP.some((r) => r.test(k)) || !rec || typeof rec.v !== 'string') return;
@@ -3470,37 +3529,52 @@ document.addEventListener("DOMContentLoaded", () => {
             const rEvt = String(remoteEvt || '').trim();
             if (!rEvt) return;
             const lEvt = String(localPlan[dayKey][slot] || '').trim();
-            if (!lEvt) {
+            if (lEvt !== rEvt) {
               localPlan[dayKey][slot] = rEvt;
-              eventsAdded++;
-            } else if (!lEvt.includes(rEvt)) {
-              localPlan[dayKey][slot] = lEvt + ' | ' + rEvt;
-              eventsAdded++;
+              eventsChanged++;
             }
           });
         });
         localStorage.setItem('calendar_planner', JSON.stringify(localPlan));
-      } else {
-        const existing = localStorage.getItem(k);
-        if (existing === null || existing === '') {
+      } else if (isAndroid && parsed.source !== 'phone') {
+        // Only Phone imports settings (from PC); PC ignores settings from Phone
+        if (localStorage.getItem(k) !== rec.v) {
           localStorage.setItem(k, rec.v);
-          settingsAdded++;
+          settingsUpdated++;
         }
       }
     });
 
-    const totalChanges = notesAdded + eventsAdded + settingsAdded;
+    const totalChanges = notesAdded + eventsChanged + settingsUpdated;
     if (totalChanges === 0) {
-      return 'Nothing new to add — all entries already exist here';
+      return 'Nothing new to update — already up to date';
     }
     setTimeout(() => location.reload(), 1000);
-    return `✅ Added: ${notesAdded} notes, ${eventsAdded} events, ${settingsAdded} settings. Reloading...`;
+    return `✅ Synced: ${notesAdded} notes, ${eventsChanged} events, ${settingsUpdated} settings. Reloading...`;
   }
 
-  // Override tdXfer.import so both PC and Phone use this additive merge
+  // Override tdXfer so PC Export/Import and Phone Import share the exact same rules
   const hookTdXfer = () => {
     if (window.tdXfer) {
-      window.tdXfer.import = async (file) => additiveImportJson(await file.text());
+      window.tdXfer.import = async (file) => syncImportJson(await file.text());
+      if (!isAndroid) {
+        window.tdXfer.export = () => {
+          const now = new Date();
+          const pad = (n) => String(n).padStart(2, '0');
+          const name = `clock-data-${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}_${pad(now.getHours())}-${pad(now.getMinutes())}.json`;
+          const { values, json } = buildExportPayload(false);
+          const url = URL.createObjectURL(new Blob([json], { type: 'application/json' }));
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = name;
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          setTimeout(() => URL.revokeObjectURL(url), 10000);
+          localStorage.setItem('td-sync-base', JSON.stringify(values));
+          return `Exported: ${name}`;
+        };
+      }
       return true;
     }
     return false;
@@ -3509,16 +3583,14 @@ document.addEventListener("DOMContentLoaded", () => {
     const t = setInterval(() => { if (hookTdXfer()) clearInterval(t); }, 200);
   }
 
-  // Intercept IMPORT button on Android -> Native FilePicker -> additiveImportJson
+  // Android IMPORT -> Native FilePicker -> syncImportJson
   window.addEventListener('click', async (e) => {
     const target = e.target;
     if (!target || !target.closest || !isAndroid) return;
+    if (!target.closest('#td-xfer-import')) return;
 
-    const impBtn = target.closest('#td-xfer-import');
-    if (!impBtn) return;
-
-    const picker = window.CapBridge && window.CapBridge.FilePicker;
-    if (!picker) return;
+    const picker = getCapPlugin('FilePicker');
+    if (!picker) return; // falls back to standard <input type="file"> if native picker unavailable
 
     e.preventDefault();
     e.stopImmediatePropagation();
@@ -3535,7 +3607,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
       if (status) status.textContent = 'Reading ' + (f.name || 'file') + '...';
       const rawText = decodeBase64Utf8(f.data);
-      const msg = additiveImportJson(rawText);
+      const msg = syncImportJson(rawText);
       if (status) status.textContent = msg;
     } catch (err) {
       if (!String(err).includes('cancel')) {
@@ -3545,13 +3617,11 @@ document.addEventListener("DOMContentLoaded", () => {
     }
   }, true);
 
-  // Intercept EXPORT button on Android -> Native Filesystem + Native Share
+  // Android EXPORT -> Exports ONLY notes & events via Capacitor Filesystem / Share
   window.addEventListener('click', async (e) => {
     const target = e.target;
     if (!target || !target.closest || !isAndroid) return;
-
-    const btn = target.closest('#td-xfer-export');
-    if (!btn) return;
+    if (!target.closest('#td-xfer-export')) return;
 
     e.preventDefault();
     e.stopImmediatePropagation();
@@ -3559,40 +3629,17 @@ document.addEventListener("DOMContentLoaded", () => {
     const status = document.getElementById('td-xfer-status');
     const now = new Date();
     const pad = (n) => String(n).padStart(2, '0');
-    const filename = `clock-data-${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}_${pad(now.getHours())}-${pad(now.getMinutes())}.json`;
+    const filename = `clock-phone-${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}_${pad(now.getHours())}-${pad(now.getMinutes())}.json`;
 
-    const SKIP = [
-      /^td-sync-/,
-      /^alarm\d*-(v|snz|abs-start|start-moment|triggered-moment)$/,
-      /^alarm-in$/,
-      /^(w_left|w_top)$/,
-      /^eco_mode_active$/
-    ];
-    const always = /^(calendar_notes|calendar_planner)$/;
-    const lw = JSON.parse(localStorage.getItem('td-sync-lw') || '{}');
-    const values = {};
-    const keys = {};
-
-    for (let i = 0; i < localStorage.length; i++) {
-      const k = localStorage.key(i);
-      if (SKIP.some((r) => r.test(k))) continue;
-      const v = localStorage.getItem(k);
-      if (v == null || (v.length > 300000 && !always.test(k))) continue;
-      values[k] = v;
-      keys[k] = { v, t: lw[k] || now.getTime() };
-    }
-
-    const json = JSON.stringify({ app: 'clock-data', v: 1, exported: now.toISOString(), keys });
-    const fs = (window.CapBridge && window.CapBridge.Filesystem) || (window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.Filesystem);
-    const share = window.CapBridge && window.CapBridge.Share;
+    const { values, json } = buildExportPayload(true);
+    const fs = getCapPlugin('Filesystem');
+    const share = getCapPlugin('Share');
 
     let savedLocation = '';
     let lastErr = '';
 
     if (fs) {
-      if (fs.requestPermissions) {
-        try { await fs.requestPermissions(); } catch (_) {}
-      }
+      try { if (fs.requestPermissions) await fs.requestPermissions(); } catch (_) {}
       try {
         await fs.writeFile({ path: 'Download/' + filename, data: json, directory: 'EXTERNAL_STORAGE', encoding: 'utf8', recursive: true });
         savedLocation = 'Phone/Download/' + filename;
@@ -3606,13 +3653,13 @@ document.addEventListener("DOMContentLoaded", () => {
         }
       }
     } else {
-      lastErr = 'Filesystem plugin not bundled';
+      lastErr = 'Filesystem plugin unavailable';
     }
 
     localStorage.setItem('td-sync-base', JSON.stringify(values));
 
     if (savedLocation) {
-      if (status) status.textContent = '✅ Saved to ' + savedLocation;
+      if (status) status.textContent = '✅ Saved notes & events to ' + savedLocation;
       return;
     }
 
@@ -3631,7 +3678,7 @@ document.addEventListener("DOMContentLoaded", () => {
     alert('Export failed: ' + lastErr);
   }, true);
 })();
-/* ===== END ANDROID EXPORT/IMPORT FIX v8 (ADDITIVE MERGE) ===== */
+/* ===== END ANDROID EXPORT/IMPORT FIX v9 (PC MASTER / PHONE SECONDARY) ===== */
 
 /* ===== START FIXED GEAR BUTTON & SETTINGS PANEL (SAFE TO DELETE) ===== */
 (() => {
