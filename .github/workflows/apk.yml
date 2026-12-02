@@ -26,17 +26,29 @@ jobs:
       - uses: actions/cache@v4
         with:
           path: ~/.android/debug.keystore
-          key: debug-keystore-permanent-v1
+          key: debug-keystore-v1
 
-      - name: Build Web & Install Capacitor
+      - name: Install Plugins, Inject Bridge & Build Web
         run: |
           rm -rf android capacitor.config.ts capacitor.config.json
           npm install
+          npm i --no-save @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6 @capacitor/filesystem@6 @capacitor/share@6 @capawesome/capacitor-file-picker@6
+
+          python3 -c '
+          p = "src/app.js"
+          s = open(p, encoding="utf-8").read()
+          bridge = """import { Filesystem } from "@capacitor/filesystem";
+          import { Share } from "@capacitor/share";
+          import { FilePicker } from "@capawesome/capacitor-file-picker";
+          window.CapBridge = { Filesystem, Share, FilePicker };
+          """
+          if "window.CapBridge" not in s:
+              open(p, "w", encoding="utf-8").write(bridge + "\n" + s)
+          '
+
           npm run build
 
           grep -rl tdPhoneFixes dist || (echo "NEW CODE IS NOT IN dist - add the phone block to src/app.js" && exit 1)
-
-          npm i --no-save @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6 @capacitor/filesystem@6
 
           echo '{"appId":"com.gchgch.clock","appName":"Clock","webDir":"dist","android":{"zoomEnabled":true}}' > capacitor.config.json
 
@@ -61,7 +73,7 @@ jobs:
 
           npx cap sync android
 
-      - name: Build Signed Debug APK (Consistent Cached Key)
+      - name: Build Signed Debug APK
         run: |
           cd android
           chmod +x gradlew

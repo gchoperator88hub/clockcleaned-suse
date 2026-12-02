@@ -3395,110 +3395,163 @@ document.addEventListener("DOMContentLoaded", () => {
 })();
 /* ===== END FILES v8 ===== */
 
-/* ===== START ANDROID EXPORT/IMPORT FIX v7 (SAFE TO DELETE) ===== */
+/* ===== START ANDROID EXPORT/IMPORT FIX v8 (ADDITIVE MERGE) ===== */
 (() => {
   'use strict';
-  if (window.tdAndroidDirectFileV7) return;
-  window.tdAndroidDirectFileV7 = true;
+  if (window.tdAndroidDirectFileV8) return;
+  window.tdAndroidDirectFileV8 = true;
 
-  const readFileText = async (file) => {
-    try {
-      if (file.text) {
-        const t = await file.text();
-        if (t && t.length > 0) return t;
-      }
-    } catch (_) {}
-    try {
-      const t = await new Response(file).text();
-      if (t && t.length > 0) return t;
-    } catch (_) {}
-    return new Promise((resolve, reject) => {
-      const r = new FileReader();
-      r.onload = () => resolve(String(r.result || ''));
-      r.onerror = () => reject(r.error || new Error('FileReader failed'));
-      r.readAsText(file);
-    });
-  };
+  const isAndroid = /Android/i.test(navigator.userAgent);
 
-  function showManualExportFallback(filename, json, reason) {
-    document.getElementById('td-ax-fallback')?.remove();
-    const box = document.createElement('div');
-    box.id = 'td-ax-fallback';
-    box.style.cssText = 'position:fixed;inset:0;z-index:2147483647;background:rgba(0,0,0,.85);display:flex;align-items:center;justify-content:center;padding:12px;font-family:sans-serif;';
-    box.innerHTML = `
-      <div style="background:#fff;color:#000;width:100%;max-width:480px;border-radius:8px;padding:14px;display:flex;flex-direction:column;gap:8px;">
-        <div style="display:flex;justify-content:space-between;align-items:center;">
-          <b>Save Export Data (${filename})</b>
-          <button type="button" id="td-ax-fb-close" style="font-size:24px;border:none;background:none;cursor:pointer;">&times;</button>
-        </div>
-        <div style="font-size:12px;color:#b00;">Reason: ${reason || 'Folder write restricted'}</div>
-        <div style="font-size:12px;color:#333;">Tap <b>Share Text</b> (to Total Commander / Drive / Notes) or <b>Copy All</b>:</div>
-        <textarea id="td-ax-fb-ta" rows="6" style="width:100%;box-sizing:border-box;font-family:monospace;font-size:11px;">${json}</textarea>
-        <div style="display:flex;gap:8px;">
-          <button type="button" id="td-ax-fb-share" style="flex:1;padding:10px;background:#2ecc71;color:#fff;border:none;border-radius:4px;font-weight:bold;">Share Text</button>
-          <button type="button" id="td-ax-fb-copy" style="flex:1;padding:10px;background:#6264a7;color:#fff;border:none;border-radius:4px;font-weight:bold;">Copy All</button>
-        </div>
-      </div>
-    `;
-    document.body.appendChild(box);
-    box.querySelector('#td-ax-fb-close').onclick = () => box.remove();
-    box.querySelector('#td-ax-fb-copy').onclick = () => {
-      const ta = box.querySelector('#td-ax-fb-ta');
-      ta.select();
-      document.execCommand('copy');
-      alert('Copied! Paste into a .json file on your PC.');
-    };
-    box.querySelector('#td-ax-fb-share').onclick = () => {
-      if (navigator.share) navigator.share({ title: filename, text: json }).catch(() => {});
-    };
+  function decodeBase64Utf8(b64) {
+    const clean = b64.includes(',') ? b64.split(',')[1] : b64;
+    const bin = atob(clean);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return new TextDecoder('utf-8').decode(bytes);
   }
 
-  // Intercept IMPORT file selection on Android and delegate to tdXfer.import (full 3-way merge)
-  window.addEventListener('change', async (e) => {
-    const inp = e.target;
-    if (!inp || inp.id !== 'td-xfer-file' || !/Android/i.test(navigator.userAgent)) return;
+  // Additive merge: never deletes existing PC/phone data; fills empty slots/days and appends same-day notes
+  function additiveImportJson(rawText) {
+    let parsed;
+    try {
+      parsed = JSON.parse(rawText.trim());
+    } catch (_) {
+      return '❌ Could not read JSON file';
+    }
+    if (!parsed || parsed.app !== 'clock-data' || !parsed.keys || typeof parsed.keys !== 'object') {
+      return '❌ Invalid file format (not clock-data)';
+    }
 
-    const file = inp.files && inp.files[0];
-    if (!file) return;
+    const SKIP = [
+      /^td-sync-/,
+      /^alarm\d*-(v|snz|abs-start|start-moment|triggered-moment)$/,
+      /^alarm-in$/,
+      /^(w_left|w_top)$/,
+      /^eco_mode_active$/
+    ];
+
+    let notesAdded = 0;
+    let eventsAdded = 0;
+    let settingsAdded = 0;
+
+    Object.entries(parsed.keys).forEach(([k, rec]) => {
+      if (SKIP.some((r) => r.test(k)) || !rec || typeof rec.v !== 'string') return;
+
+      if (k === 'calendar_notes') {
+        let localNotes = {};
+        let remoteNotes = {};
+        try { localNotes = JSON.parse(localStorage.getItem('calendar_notes') || '{}') || {}; } catch (_) {}
+        try { remoteNotes = JSON.parse(rec.v || '{}') || {}; } catch (_) {}
+
+        Object.entries(remoteNotes).forEach(([dayKey, remoteText]) => {
+          const rTxt = String(remoteText || '').trim();
+          if (!rTxt) return;
+          const lTxt = String(localNotes[dayKey] || '').trim();
+          if (!lTxt) {
+            localNotes[dayKey] = rTxt;
+            notesAdded++;
+          } else if (!lTxt.includes(rTxt)) {
+            localNotes[dayKey] = lTxt + '\n' + rTxt;
+            notesAdded++;
+          }
+        });
+        localStorage.setItem('calendar_notes', JSON.stringify(localNotes));
+      } else if (k === 'calendar_planner') {
+        let localPlan = {};
+        let remotePlan = {};
+        try { localPlan = JSON.parse(localStorage.getItem('calendar_planner') || '{}') || {}; } catch (_) {}
+        try { remotePlan = JSON.parse(rec.v || '{}') || {}; } catch (_) {}
+
+        Object.entries(remotePlan).forEach(([dayKey, slots]) => {
+          if (!slots || typeof slots !== 'object') return;
+          if (!localPlan[dayKey] || typeof localPlan[dayKey] !== 'object') localPlan[dayKey] = {};
+          Object.entries(slots).forEach(([slot, remoteEvt]) => {
+            const rEvt = String(remoteEvt || '').trim();
+            if (!rEvt) return;
+            const lEvt = String(localPlan[dayKey][slot] || '').trim();
+            if (!lEvt) {
+              localPlan[dayKey][slot] = rEvt;
+              eventsAdded++;
+            } else if (!lEvt.includes(rEvt)) {
+              localPlan[dayKey][slot] = lEvt + ' | ' + rEvt;
+              eventsAdded++;
+            }
+          });
+        });
+        localStorage.setItem('calendar_planner', JSON.stringify(localPlan));
+      } else {
+        const existing = localStorage.getItem(k);
+        if (existing === null || existing === '') {
+          localStorage.setItem(k, rec.v);
+          settingsAdded++;
+        }
+      }
+    });
+
+    const totalChanges = notesAdded + eventsAdded + settingsAdded;
+    if (totalChanges === 0) {
+      return 'Nothing new to add — all entries already exist here';
+    }
+    setTimeout(() => location.reload(), 1000);
+    return `✅ Added: ${notesAdded} notes, ${eventsAdded} events, ${settingsAdded} settings. Reloading...`;
+  }
+
+  // Override tdXfer.import so both PC and Phone use this additive merge
+  const hookTdXfer = () => {
+    if (window.tdXfer) {
+      window.tdXfer.import = async (file) => additiveImportJson(await file.text());
+      return true;
+    }
+    return false;
+  };
+  if (!hookTdXfer()) {
+    const t = setInterval(() => { if (hookTdXfer()) clearInterval(t); }, 200);
+  }
+
+  // Intercept IMPORT button on Android -> Native FilePicker -> additiveImportJson
+  window.addEventListener('click', async (e) => {
+    const target = e.target;
+    if (!target || !target.closest || !isAndroid) return;
+
+    const impBtn = target.closest('#td-xfer-import');
+    if (!impBtn) return;
+
+    const picker = window.CapBridge && window.CapBridge.FilePicker;
+    if (!picker) return;
 
     e.preventDefault();
     e.stopImmediatePropagation();
 
     const status = document.getElementById('td-xfer-status');
-    if (status) status.textContent = 'Reading ' + file.name + '...';
-
     try {
-      const rawText = await readFileText(file);
-      if (!rawText || !rawText.trim()) throw new Error('File is empty or blocked by file manager');
+      const res = await picker.pickFiles({
+        types: ['application/json', 'text/plain', '*/*'],
+        multiple: false,
+        readData: true
+      });
+      const f = res && res.files && res.files[0];
+      if (!f || !f.data) return;
 
-      if (window.tdXfer && typeof window.tdXfer.import === 'function') {
-        const fakeFile = { text: async () => rawText };
-        const msg = await window.tdXfer.import(fakeFile);
-        if (status) status.textContent = msg;
-      } else {
-        throw new Error('tdXfer not initialized');
-      }
+      if (status) status.textContent = 'Reading ' + (f.name || 'file') + '...';
+      const rawText = decodeBase64Utf8(f.data);
+      const msg = additiveImportJson(rawText);
+      if (status) status.textContent = msg;
     } catch (err) {
-      if (status) status.textContent = '❌ Import error: ' + (err.message || err);
-      alert('Import failed: ' + (err.message || err) + '\n\nTip: Select the file via Android "Files" or "Downloads".');
-    } finally {
-      inp.value = '';
+      if (!String(err).includes('cancel')) {
+        if (status) status.textContent = '❌ Import error: ' + (err.message || err);
+        alert('Import error: ' + (err.message || err));
+      }
     }
   }, true);
 
-  // Intercept EXPORT on Android
+  // Intercept EXPORT button on Android -> Native Filesystem + Native Share
   window.addEventListener('click', async (e) => {
     const target = e.target;
-    if (!target || !target.closest) return;
-
-    if (target.closest('#td-xfer-import')) {
-      const inp = document.getElementById('td-xfer-file');
-      if (inp) inp.setAttribute('accept', '*/*');
-      return;
-    }
+    if (!target || !target.closest || !isAndroid) return;
 
     const btn = target.closest('#td-xfer-export');
-    if (!btn || !/Android/i.test(navigator.userAgent)) return;
+    if (!btn) return;
 
     e.preventDefault();
     e.stopImmediatePropagation();
@@ -3529,58 +3582,56 @@ document.addEventListener("DOMContentLoaded", () => {
       keys[k] = { v, t: lw[k] || now.getTime() };
     }
 
-    const json = JSON.stringify({
-      app: 'clock-data',
-      v: 1,
-      exported: now.toISOString(),
-      keys
-    });
+    const json = JSON.stringify({ app: 'clock-data', v: 1, exported: now.toISOString(), keys });
+    const fs = (window.CapBridge && window.CapBridge.Filesystem) || (window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.Filesystem);
+    const share = window.CapBridge && window.CapBridge.Share;
 
-    const fs = window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.Filesystem;
-    let lastErr = 'Capacitor Filesystem not loaded';
+    let savedLocation = '';
+    let lastErr = '';
 
     if (fs) {
       if (fs.requestPermissions) {
         try { await fs.requestPermissions(); } catch (_) {}
       }
-
       try {
-        await fs.writeFile({
-          path: 'Download/' + filename,
-          data: json,
-          directory: 'EXTERNAL_STORAGE',
-          encoding: 'utf8',
-          recursive: true
-        });
-        localStorage.setItem('td-sync-base', JSON.stringify(values));
-        if (status) status.textContent = '✅ Saved to Phone/Download/' + filename;
-        return;
+        await fs.writeFile({ path: 'Download/' + filename, data: json, directory: 'EXTERNAL_STORAGE', encoding: 'utf8', recursive: true });
+        savedLocation = 'Phone/Download/' + filename;
       } catch (e1) {
         lastErr = (e1 && e1.message) || String(e1);
+        try {
+          await fs.writeFile({ path: filename, data: json, directory: 'DOCUMENTS', encoding: 'utf8', recursive: true });
+          savedLocation = 'Phone/Documents/' + filename;
+        } catch (e2) {
+          lastErr += ' | ' + ((e2 && e2.message) || String(e2));
+        }
       }
-
-      try {
-        await fs.writeFile({
-          path: filename,
-          data: json,
-          directory: 'DOCUMENTS',
-          encoding: 'utf8',
-          recursive: true
-        });
-        localStorage.setItem('td-sync-base', JSON.stringify(values));
-        if (status) status.textContent = '✅ Saved to Phone/Documents/' + filename;
-        return;
-      } catch (e2) {
-        lastErr += ' | ' + ((e2 && e2.message) || String(e2));
-      }
+    } else {
+      lastErr = 'Filesystem plugin not bundled';
     }
 
     localStorage.setItem('td-sync-base', JSON.stringify(values));
+
+    if (savedLocation) {
+      if (status) status.textContent = '✅ Saved to ' + savedLocation;
+      return;
+    }
+
+    if (fs && share) {
+      try {
+        const res = await fs.writeFile({ path: filename, data: json, directory: 'CACHE', encoding: 'utf8' });
+        if (status) status.textContent = '📤 Opening Share sheet...';
+        await share.share({ title: filename, url: res.uri });
+        return;
+      } catch (e3) {
+        lastErr += ' | Share: ' + ((e3 && e3.message) || String(e3));
+      }
+    }
+
     if (status) status.textContent = '⚠️ ' + lastErr;
-    showManualExportFallback(filename, json, lastErr);
+    alert('Export failed: ' + lastErr);
   }, true);
 })();
-/* ===== END ANDROID EXPORT/IMPORT FIX v7 ===== */
+/* ===== END ANDROID EXPORT/IMPORT FIX v8 (ADDITIVE MERGE) ===== */
 
 /* ===== START FIXED GEAR BUTTON & SETTINGS PANEL (SAFE TO DELETE) ===== */
 (() => {
