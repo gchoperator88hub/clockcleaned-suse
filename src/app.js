@@ -2653,6 +2653,7 @@ document.addEventListener("DOMContentLoaded", () => {
   bar.style.cssText = 'position:fixed;left:0;right:0;z-index:2147483647;display:none;background:#222;padding:6px;box-shadow:0 -2px 10px rgba(0,0,0,.4);box-sizing:border-box;';
   const inp = document.createElement('input');
   inp.type = 'text';
+  inp.placeholder = 'Швидке введення...';
   inp.style.cssText = 'width:100%;font-size:18px;padding:8px 10px;border:none;border-radius:4px;background:#fff;color:#000;box-sizing:border-box;';
   bar.appendChild(inp);
 
@@ -2660,25 +2661,57 @@ document.addEventListener("DOMContentLoaded", () => {
   if (document.body) attach(); else document.addEventListener('DOMContentLoaded', attach);
 
   let target = null;
+  let hideTimer = null;
+
+  const isNoteOrEventField = (el) =>
+    el && (el.id === 'day-note-text' || el.classList.contains('pl-in') || el.tagName === 'TEXTAREA');
+
+  const setModalBottomSpace = (px) => {
+    ['#day-modal.open .cal-modal-content', '#mw-note-modal.open .mw-nm-box'].forEach((sel) => {
+      const box = document.querySelector(sel);
+      if (box) box.style.setProperty('padding-bottom', px ? (px + 8) + 'px' : '8px', 'important');
+    });
+  };
+
   const positionBar = () => {
     if (!target || bar.style.display === 'none') return;
     const vv = window.visualViewport;
     const bottomOffset = vv ? (window.innerHeight - vv.height - vv.offsetTop) : 0;
     bar.style.bottom = Math.max(0, bottomOffset) + 'px';
+    setModalBottomSpace(bar.offsetHeight);
+  };
+
+  const hideBar = () => {
+    bar.style.display = 'none';
+    setModalBottomSpace(0);
+    target = null;
   };
 
   document.addEventListener('focusin', (e) => {
     const el = e.target;
-    if (!el || el === inp) return;
-    if (el.id === 'day-note-text' || el.classList.contains('pl-in') || el.tagName === 'TEXTAREA') {
+    if (!el) return;
+    clearTimeout(hideTimer);
+
+    if (el === inp) return;
+
+    if (isNoteOrEventField(el)) {
       target = el;
       inp.value = el.value;
       bar.style.display = 'block';
       positionBar();
-      setTimeout(() => { inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length); }, 50);
+    } else {
+      hideBar();
     }
   });
 
+  // Sync main large field -> bottom bar when you type or edit directly inside the main field
+  document.addEventListener('input', (e) => {
+    if (target && e.target === target && document.activeElement === target) {
+      inp.value = target.value;
+    }
+  }, true);
+
+  // Sync bottom bar -> main large field when you type inside the bottom bar
   inp.addEventListener('input', () => {
     if (!target) return;
     target.value = inp.value;
@@ -2688,22 +2721,28 @@ document.addEventListener("DOMContentLoaded", () => {
   inp.addEventListener('keydown', (e) => {
     if (e.key === 'Enter') {
       e.preventDefault();
-      bar.style.display = 'none';
       if (target) {
         target.dispatchEvent(new Event('change', { bubbles: true }));
         target.blur();
       }
-      target = null;
+      inp.blur();
+      hideBar();
     }
   });
 
-  inp.addEventListener('blur', () => {
-    setTimeout(() => {
-      if (document.activeElement !== inp) {
-        bar.style.display = 'none';
-        target = null;
+  const handleBlur = () => {
+    clearTimeout(hideTimer);
+    hideTimer = setTimeout(() => {
+      const active = document.activeElement;
+      if (active !== inp && !isNoteOrEventField(active)) {
+        hideBar();
       }
     }, 150);
+  };
+
+  inp.addEventListener('blur', handleBlur);
+  document.addEventListener('focusout', (e) => {
+    if (isNoteOrEventField(e.target)) handleBlur();
   });
 
   if (window.visualViewport) {
@@ -3023,21 +3062,39 @@ document.addEventListener("DOMContentLoaded", () => {
 })();
 /* ===== END NOTES & EVENTS MODAL SCROLLBAR + FULL-WIDTH EVENTS ===== */
 
-/* ===== START FILES v7: ANDROID PHOTOS & MP3s (ARRAYBUFFER + DIAGNOSTIC) ===== */
+/* ===== START FILES v8: ANDROID PHOTOS & MP3s (CONFLICT-FREE) ===== */
 (() => {
   'use strict';
-  if (window.tdFilesV7) return;
-  window.tdFilesV7 = true;
-
-  // Prevent PHONE FIXES v3 from corrupting MP3 files with DataTransfer on Android
-  window.addEventListener('change', (e) => {
-    if (e.target && e.target.type === 'file' && /^(db\d*-file|pas-file)$/.test(e.target.id)) {
-      e.__tdCopied = true;
-    }
-  }, true);
+  if (window.tdFilesV8) return;
+  window.tdFilesV8 = true;
 
   const DB_NAME = 'ClockMediaV7';
   const STORE = 'files';
+
+  // 1) Immediately relax accept="*/*" on all file inputs (including dynamic clones)
+  function relaxFileInputs() {
+    document.querySelectorAll('input[type="file"]').forEach((inp) => {
+      if (inp.getAttribute('accept') !== '*/*') {
+        inp.setAttribute('accept', '*/*');
+      }
+    });
+  }
+  relaxFileInputs();
+  new MutationObserver(relaxFileInputs).observe(document.documentElement, { childList: true, subtree: true });
+
+  // 2) Neutralize conflicting older handlers from PHONE FIXES v3 and legacy photo/MP3 listeners
+  window.addEventListener('click', (e) => {
+    const inp = e.target;
+    if (inp && inp.tagName === 'INPUT' && inp.type === 'file') {
+      inp.setAttribute('accept', '*/*');
+    }
+  }, true);
+
+  window.addEventListener('change', (e) => {
+    if (e.target && e.target.type === 'file') {
+      e.__tdCopied = true;
+    }
+  }, true);
 
   function openDB() {
     return new Promise((resolve, reject) => {
@@ -3082,32 +3139,14 @@ document.addEventListener("DOMContentLoaded", () => {
     });
   }
 
-  function readAsArrayBuffer(file) {
-    return new Promise((resolve, reject) => {
-      const r = new FileReader();
-      r.onload = () => resolve(r.result);
-      r.onerror = () => reject(r.error);
-      r.readAsArrayBuffer(file);
-    });
-  }
-
-  function readAsDataURL(file) {
-    return new Promise((resolve, reject) => {
-      const r = new FileReader();
-      r.onload = () => resolve(r.result);
-      r.onerror = () => reject(r.error);
-      r.readAsDataURL(file);
-    });
-  }
-
-  // ---------- 1) PHOTOS (Compressed JPEG Data URL saved in IndexedDB) ----------
+  // ---------- PHOTOS (#table-bg-file, #clk-bg-file) ----------
   const PHOTOS = {
     'table-bg-file': {
       dbKey: 'photo-table',
       styleId: 'global-photo-style',
       nameId: 'table-bg-name',
       clearId: 'clear-table-bg-file',
-      maxSide: 1280,
+      maxSide: 1024,
       css: (u) => `
         #grid-main, .grid-content, .scroller, .timetable-grid {
           background-image: url("${u}") !important;
@@ -3129,7 +3168,7 @@ document.addEventListener("DOMContentLoaded", () => {
       styleId: 'global-clock-photo-style',
       nameId: 'clk-bg-name',
       clearId: 'clear-clk-bg-file',
-      maxSide: 800,
+      maxSide: 640,
       css: (u) => `
         #face:not(.clock-blink-active):not([style*="opacity"]) {
           background-image: url("${u}") !important;
@@ -3140,22 +3179,33 @@ document.addEventListener("DOMContentLoaded", () => {
     }
   };
 
-  function shrinkPhoto(rawUrl, maxSide) {
-    return new Promise((resolve) => {
+  function shrinkPhotoFromFile(file, maxSide) {
+    return new Promise((resolve, reject) => {
+      const objUrl = URL.createObjectURL(file);
       const img = new Image();
       img.onload = () => {
-        const scale = Math.min(1, maxSide / Math.max(img.width, img.height));
-        const c = document.createElement('canvas');
-        c.width = Math.max(1, Math.round(img.width * scale));
-        c.height = Math.max(1, Math.round(img.height * scale));
-        const ctx = c.getContext('2d');
-        ctx.fillStyle = '#ffffff';
-        ctx.fillRect(0, 0, c.width, c.height);
-        ctx.drawImage(img, 0, 0, c.width, c.height);
-        resolve(c.toDataURL('image/jpeg', 0.8));
+        try {
+          const scale = Math.min(1, maxSide / Math.max(img.width || 1, img.height || 1));
+          const c = document.createElement('canvas');
+          c.width = Math.max(1, Math.round(img.width * scale));
+          c.height = Math.max(1, Math.round(img.height * scale));
+          const ctx = c.getContext('2d');
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(0, 0, c.width, c.height);
+          ctx.drawImage(img, 0, 0, c.width, c.height);
+          const dataUrl = c.toDataURL('image/jpeg', 0.78);
+          URL.revokeObjectURL(objUrl);
+          resolve(dataUrl);
+        } catch (err) {
+          URL.revokeObjectURL(objUrl);
+          reject(err);
+        }
       };
-      img.onerror = () => resolve(rawUrl);
-      img.src = rawUrl;
+      img.onerror = () => {
+        URL.revokeObjectURL(objUrl);
+        reject(new Error('Image decode failed'));
+      };
+      img.src = objUrl;
     });
   }
 
@@ -3169,7 +3219,7 @@ document.addEventListener("DOMContentLoaded", () => {
     s.textContent = cfg.css(dataUrl);
   }
 
-  // ---------- 2) MP3 MELODIES (Raw ArrayBuffer in IndexedDB -> Blob URL on play) ----------
+  // ---------- MP3 MELODIES (#db-file, #db2-file..#db20-file, #pas-file) ----------
   const mp3Buffers = {};
   const mp3BlobUrls = {};
 
@@ -3190,7 +3240,6 @@ document.addEventListener("DOMContentLoaded", () => {
     return null;
   }
 
-  // Intercept audio.play() to inject the saved Blob URL
   const origPlay = HTMLAudioElement.prototype.play;
   HTMLAudioElement.prototype.play = function (...args) {
     try {
@@ -3232,50 +3281,43 @@ document.addEventListener("DOMContentLoaded", () => {
     return origPlay.apply(this, args);
   };
 
-  // ---------- 3) FILE INPUT HANDLERS ----------
-  window.addEventListener('click', (e) => {
-    const inp = e.target;
-    if (!inp || inp.tagName !== 'INPUT' || inp.type !== 'file') return;
-    if (PHOTOS[inp.id] || getMelodyMeta(inp.id)) {
-      inp.setAttribute('accept', '*/*');
-    }
-  }, true);
-
+  // Capture-phase change listener stops legacy IndexedDB/localStorage handlers from running
   window.addEventListener('change', async (e) => {
     const inp = e.target;
     if (!inp || inp.tagName !== 'INPUT' || inp.type !== 'file') return;
 
-    // A) Photos
     const pCfg = PHOTOS[inp.id];
     if (pCfg) {
+      e.preventDefault();
       e.stopImmediatePropagation();
       const file = inp.files && inp.files[0];
       if (!file) return;
       const lbl = document.getElementById(pCfg.nameId);
       if (lbl) lbl.textContent = 'Saving...';
       try {
-        const rawUrl = await readAsDataURL(file);
-        const smallUrl = await shrinkPhoto(rawUrl, pCfg.maxSide);
+        const smallUrl = await shrinkPhotoFromFile(file, pCfg.maxSide);
         await dbPut(pCfg.dbKey, smallUrl);
         applyPhoto(pCfg, smallUrl);
         if (lbl) lbl.textContent = '✅ ' + file.name;
       } catch (err) {
         if (lbl) lbl.textContent = '❌ Error';
         alert('Photo save failed: ' + (err.message || err));
+      } finally {
+        inp.value = '';
       }
       return;
     }
 
-    // B) MP3s
     const mMeta = getMelodyMeta(inp.id);
     if (mMeta) {
+      e.preventDefault();
       e.stopImmediatePropagation();
       const file = inp.files && inp.files[0];
       if (!file) return;
       const msgEl = document.getElementById(mMeta.msgId);
       if (msgEl) msgEl.textContent = 'Saving MP3...';
       try {
-        const buf = await readAsArrayBuffer(file);
+        const buf = await file.arrayBuffer();
         if (!buf || buf.byteLength === 0) throw new Error('Empty file (0 bytes)');
         const rec = { buf, type: file.type || 'audio/mpeg', name: file.name };
         await dbPut(mMeta.dbKey, rec);
@@ -3293,26 +3335,45 @@ document.addEventListener("DOMContentLoaded", () => {
       } catch (err) {
         if (msgEl) msgEl.textContent = '❌ Error';
         alert('MP3 save failed: ' + (err.message || err));
+      } finally {
+        inp.value = '';
       }
     }
   }, true);
 
-  // Clear photo buttons
+  // Capture-phase clear handler for photos and event MP3 reset
   document.addEventListener('click', (e) => {
     const id = e.target && e.target.id;
     if (!id) return;
     Object.values(PHOTOS).forEach((cfg) => {
       if (id === cfg.clearId) {
+        e.stopImmediatePropagation();
         dbDel(cfg.dbKey).catch(() => {});
         document.getElementById(cfg.styleId)?.remove();
+        localStorage.removeItem('saved-photo-css');
+        localStorage.removeItem('saved-clock-photo-css');
         const lbl = document.getElementById(cfg.nameId);
         if (lbl) lbl.textContent = '';
       }
     });
+    if (id === 'pas-del') {
+      e.stopImmediatePropagation();
+      dbDel('mp3-events').catch(() => {});
+      if (mp3BlobUrls['mp3-events']) {
+        URL.revokeObjectURL(mp3BlobUrls['mp3-events']);
+        delete mp3BlobUrls['mp3-events'];
+      }
+      delete mp3Buffers['mp3-events'];
+      localStorage.removeItem('pas-filename');
+      const msg = document.getElementById('pas-msg');
+      if (msg) msg.textContent = 'Стандартна мелодія (alarm.mp3)';
+    }
   }, true);
 
-  // ---------- 4) RESTORE ON STARTUP ----------
   async function restoreAll() {
+    localStorage.removeItem('saved-photo-css');
+    localStorage.removeItem('saved-clock-photo-css');
+
     for (const cfg of Object.values(PHOTOS)) {
       const savedUrl = await dbGet(cfg.dbKey).catch(() => null);
       if (savedUrl) {
@@ -3332,33 +3393,34 @@ document.addEventListener("DOMContentLoaded", () => {
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', restoreAll);
   else restoreAll();
 })();
-/* ===== END FILES v7 ===== */
+/* ===== END FILES v8 ===== */
 
-/* ===== START ANDROID EXPORT/IMPORT FIX v6 (SAFE TO DELETE) ===== */
+/* ===== START ANDROID EXPORT/IMPORT FIX v7 (SAFE TO DELETE) ===== */
 (() => {
   'use strict';
-  if (window.tdAndroidDirectFileV6) return;
-  window.tdAndroidDirectFileV6 = true;
+  if (window.tdAndroidDirectFileV7) return;
+  window.tdAndroidDirectFileV7 = true;
 
-  const readFileText = (file) => new Promise((resolve, reject) => {
-    const r = new FileReader();
-    r.onload = () => resolve(String(r.result || ''));
-    r.onerror = () => reject(r.error);
-    r.readAsText(file, 'UTF-8');
-  });
-
-  // 1) Ensure Android file picker always shows .json and .txt files
-  const fixPicker = () => {
-    const inp = document.getElementById('td-xfer-file');
-    if (inp && inp.getAttribute('accept') !== '*/*') {
-      inp.setAttribute('accept', '*/*');
-    }
+  const readFileText = async (file) => {
+    try {
+      if (file.text) {
+        const t = await file.text();
+        if (t && t.length > 0) return t;
+      }
+    } catch (_) {}
+    try {
+      const t = await new Response(file).text();
+      if (t && t.length > 0) return t;
+    } catch (_) {}
+    return new Promise((resolve, reject) => {
+      const r = new FileReader();
+      r.onload = () => resolve(String(r.result || ''));
+      r.onerror = () => reject(r.error || new Error('FileReader failed'));
+      r.readAsText(file);
+    });
   };
-  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', () => setTimeout(fixPicker, 600));
-  else setTimeout(fixPicker, 600);
-  setInterval(fixPicker, 2500);
 
-  function showManualFallback(filename, json, reason) {
+  function showManualExportFallback(filename, json, reason) {
     document.getElementById('td-ax-fallback')?.remove();
     const box = document.createElement('div');
     box.id = 'td-ax-fallback';
@@ -3391,12 +3453,12 @@ document.addEventListener("DOMContentLoaded", () => {
     };
   }
 
-  // 2) Intercept IMPORT file selection on Android
+  // Intercept IMPORT file selection on Android and delegate to tdXfer.import (full 3-way merge)
   window.addEventListener('change', async (e) => {
     const inp = e.target;
     if (!inp || inp.id !== 'td-xfer-file' || !/Android/i.test(navigator.userAgent)) return;
 
-    const file = inp.files && inp.files.item(0);
+    const file = inp.files && inp.files[0];
     if (!file) return;
 
     e.preventDefault();
@@ -3407,67 +3469,31 @@ document.addEventListener("DOMContentLoaded", () => {
 
     try {
       const rawText = await readFileText(file);
-      const parsed = JSON.parse(rawText.trim());
-      if (!parsed || parsed.app !== 'clock-data' || !parsed.keys || typeof parsed.keys !== 'object') {
-        if (status) status.textContent = '❌ Invalid file format (not clock-data)';
-        inp.value = '';
-        return;
+      if (!rawText || !rawText.trim()) throw new Error('File is empty or blocked by file manager');
+
+      if (window.tdXfer && typeof window.tdXfer.import === 'function') {
+        const fakeFile = { text: async () => rawText };
+        const msg = await window.tdXfer.import(fakeFile);
+        if (status) status.textContent = msg;
+      } else {
+        throw new Error('tdXfer not initialized');
       }
-
-      const SKIP = [
-        /^td-sync-/,
-        /^alarm\d*-(v|snz|abs-start|start-moment|triggered-moment)$/,
-        /^alarm-in$/,
-        /^(w_left|w_top)$/,
-        /^eco_mode_active$/
-      ];
-
-      let notesCount = 0;
-      let eventsCount = 0;
-      let settingsCount = 0;
-
-      Object.entries(parsed.keys).forEach(([k, rec]) => {
-        if (SKIP.some((r) => r.test(k)) || !rec || typeof rec.v !== 'string') return;
-
-        if (k === 'calendar_notes') {
-          const localNotes = JSON.parse(localStorage.getItem('calendar_notes') || '{}');
-          const remoteNotes = JSON.parse(rec.v || '{}');
-          const merged = { ...localNotes, ...remoteNotes };
-          localStorage.setItem('calendar_notes', JSON.stringify(merged));
-          notesCount = Object.keys(remoteNotes).length;
-        } else if (k === 'calendar_planner') {
-          const localPlan = JSON.parse(localStorage.getItem('calendar_planner') || '{}');
-          const remotePlan = JSON.parse(rec.v || '{}');
-          const mergedPlan = { ...localPlan };
-          Object.entries(remotePlan).forEach(([dayKey, slots]) => {
-            mergedPlan[dayKey] = { ...(mergedPlan[dayKey] || {}), ...(slots || {}) };
-          });
-          localStorage.setItem('calendar_planner', JSON.stringify(mergedPlan));
-          eventsCount = Object.keys(remotePlan).length;
-        } else {
-          localStorage.setItem(k, rec.v);
-          settingsCount++;
-        }
-      });
-
-      if (status) {
-        status.textContent = `✅ Imported: ${notesCount} note days, ${eventsCount} event days, ${settingsCount} settings. Reloading...`;
-      }
-      inp.value = '';
-      setTimeout(() => location.reload(), 900);
     } catch (err) {
       if (status) status.textContent = '❌ Import error: ' + (err.message || err);
+      alert('Import failed: ' + (err.message || err) + '\n\nTip: Select the file via Android "Files" or "Downloads".');
+    } finally {
       inp.value = '';
     }
   }, true);
 
-  // 3) Intercept EXPORT on Android
+  // Intercept EXPORT on Android
   window.addEventListener('click', async (e) => {
     const target = e.target;
     if (!target || !target.closest) return;
 
     if (target.closest('#td-xfer-import')) {
-      fixPicker();
+      const inp = document.getElementById('td-xfer-file');
+      if (inp) inp.setAttribute('accept', '*/*');
       return;
     }
 
@@ -3518,7 +3544,6 @@ document.addEventListener("DOMContentLoaded", () => {
         try { await fs.requestPermissions(); } catch (_) {}
       }
 
-      // Attempt 1: Public Download folder
       try {
         await fs.writeFile({
           path: 'Download/' + filename,
@@ -3534,7 +3559,6 @@ document.addEventListener("DOMContentLoaded", () => {
         lastErr = (e1 && e1.message) || String(e1);
       }
 
-      // Attempt 2: Public Documents folder
       try {
         await fs.writeFile({
           path: filename,
@@ -3551,13 +3575,12 @@ document.addEventListener("DOMContentLoaded", () => {
       }
     }
 
-    // Attempt 3: Show fallback dialog with Share & Copy + exact reason
     localStorage.setItem('td-sync-base', JSON.stringify(values));
     if (status) status.textContent = '⚠️ ' + lastErr;
-    showManualFallback(filename, json, lastErr);
+    showManualExportFallback(filename, json, lastErr);
   }, true);
 })();
-/* ===== END ANDROID EXPORT/IMPORT FIX v6 ===== */
+/* ===== END ANDROID EXPORT/IMPORT FIX v7 ===== */
 
 /* ===== START FIXED GEAR BUTTON & SETTINGS PANEL (SAFE TO DELETE) ===== */
 (() => {
@@ -3681,21 +3704,31 @@ document.addEventListener("DOMContentLoaded", () => {
       cursor: grab;
     }
     ${isAndroid ? `
-      /* Keep all Month Widget elements inside its frame when sizes increase on phone */
+      /* Keep all 8 columns (Week + 7 Days) inside the Month Widget frame on phone */
       #mw-widget {
+        width: var(--mw-w, 320px) !important;
+        max-width: calc(100vw - 10px) !important;
         overflow: hidden !important;
         box-sizing: border-box !important;
       }
-      #mw-widget * {
+      #mw-widget .mw-head,
+      #mw-widget .mw-notes {
         max-width: 100% !important;
         box-sizing: border-box !important;
       }
+      #mw-widget .mw-title {
+        min-width: 0 !important;
+        overflow: hidden !important;
+        text-overflow: ellipsis !important;
+        white-space: nowrap !important;
+      }
       #mw-widget .mw-grid {
         width: 100% !important;
-        grid-template-columns: repeat(7, minmax(0, 1fr)) !important;
+        grid-template-columns: auto repeat(7, minmax(0, 1fr)) !important;
       }
       #mw-widget .mw-day,
-      #mw-widget .mw-wd {
+      #mw-widget .mw-wd,
+      #mw-widget .mw-wk {
         min-width: 0 !important;
         overflow: hidden !important;
         text-overflow: ellipsis !important;

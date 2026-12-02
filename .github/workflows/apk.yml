@@ -1,6 +1,3 @@
-# ==============================================================================
-# PART 1: ORIGINAL WORKFLOW (AUTOMATICALLY RUNS ON GIT PUSH)
-# ==============================================================================
 name: Build APK
 
 on:
@@ -29,9 +26,9 @@ jobs:
       - uses: actions/cache@v4
         with:
           path: ~/.android/debug.keystore
-          key: debug-keystore-v1
+          key: debug-keystore-permanent-v1
 
-      - name: Prepare Android APK
+      - name: Build Web & Install Capacitor
         run: |
           rm -rf android capacitor.config.ts capacitor.config.json
           npm install
@@ -39,17 +36,33 @@ jobs:
 
           grep -rl tdPhoneFixes dist || (echo "NEW CODE IS NOT IN dist - add the phone block to src/app.js" && exit 1)
 
-          npm i --no-save @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6
+          npm i --no-save @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6 @capacitor/filesystem@6
 
           echo '{"appId":"com.gchgch.clock","appName":"Clock","webDir":"dist","android":{"zoomEnabled":true}}' > capacitor.config.json
 
           npx cap add android
 
-          sed -i 's/<activity /<activity android:windowSoftInputMode="adjustResize" /' android/app/src/main/AndroidManifest.xml
+      - name: Configure Android Permissions, SDK & Versioning
+        run: |
+          sed -i 's/targetSdkVersion = [0-9]*/targetSdkVersion = 29/' android/variables.gradle
+          sed -i 's/targetSdkVersion [0-9]*/targetSdkVersion 29/' android/app/build.gradle || true
+          sed -i "s/versionCode 1/versionCode ${{ github.run_number }}/" android/app/build.gradle
+          sed -i "s/versionName \"1.0\"/versionName \"1.0.${{ github.run_number }}\"/" android/app/build.gradle
+
+          python3 -c '
+          p = "android/app/src/main/AndroidManifest.xml"
+          s = open(p).read()
+          perms = """    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" />
+              <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" />
+          """
+          s = s.replace("<application", perms + "    <application android:requestLegacyExternalStorage=\"true\"", 1)
+          s = s.replace("<activity ", "<activity android:windowSoftInputMode=\"adjustResize\" ", 1)
+          open(p, "w").write(s)
+          '
 
           npx cap sync android
 
-      - name: Build APK
+      - name: Build Signed Debug APK (Consistent Cached Key)
         run: |
           cd android
           chmod +x gradlew
@@ -59,59 +72,3 @@ jobs:
         with:
           name: clock-apk
           path: android/app/build/outputs/apk/debug/app-debug.apk
-
-# ==============================================================================
-# PART 2: FULL STORAGE PERMISSIONS, DOWNLOAD EXPORT & IN-PLACE UPDATES
-# ==============================================================================
-      - name: Configure Storage Permissions, Version, and Permanent Key
-        run: |
-          npm i --save @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6 @capacitor/filesystem@6
-          npx cap update android
-          npx cap sync android
-
-          sed -i 's/targetSdkVersion = [0-9]*/targetSdkVersion = 29/' android/variables.gradle
-
-          python3 -c '
-          p = "android/app/src/main/AndroidManifest.xml"
-          s = open(p).read()
-          perms = """    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" />
-              <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" />
-          """
-          s = s.replace("<application", perms + "    <application android:requestLegacyExternalStorage=\"true\"", 1)
-          open(p, "w").write(s)
-          '
-
-          sed -i "s/versionCode 1/versionCode ${{ github.run_number }}/" android/app/build.gradle
-          sed -i "s/versionName \"1.0\"/versionName \"1.0.${{ github.run_number }}\"/" android/app/build.gradle
-
-          python3 -c '
-          import os, hashlib
-          from cryptography.hazmat.primitives.asymmetric import rsa
-          from cryptography.hazmat.primitives import serialization
-          class R:
-              def __init__(self, s): self.s, self.c = s, 0
-              def __call__(self, n):
-                  b = b""
-                  while len(b) < n:
-                      b += hashlib.sha256(self.s + self.c.to_bytes(8, "big")).digest()
-                      self.c += 1
-                  return b[:n]
-          os.urandom = R(b"com.gchgch.clock.fixed.key.v1")
-          k = rsa.generate_private_key(65537, 2048)
-          open("/tmp/k.pem", "wb").write(k.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.TraditionalOpenSSL, serialization.NoEncryption()))
-          '
-          openssl req -new -x509 -key /tmp/k.pem -out /tmp/c.pem -days 36500 -subj "/CN=Clock"
-          openssl pkcs12 -export -in /tmp/c.pem -inkey /tmp/k.pem -out /tmp/k.p12 -name clock -passout pass:123456
-          keytool -importkeystore -srckeystore /tmp/k.p12 -srcstoretype PKCS12 -srcstorepass 123456 -destkeystore /tmp/clock.jks -deststoretype JKS -deststorepass 123456 -alias clock
-
-          cd android && ./gradlew assembleDebug
-          "$(find "$ANDROID_HOME/build-tools" -name apksigner | sort | tail -n 1)" sign --ks /tmp/clock.jks --ks-pass pass:123456 --key-pass pass:123456 app/build/outputs/apk/debug/app-debug.apk
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: clock-apk
-          path: android/app/build/outputs/apk/debug/app-debug.apk
-          overwrite: true
-# ==============================================================================
-# END PART 2
-# ==============================================================================
