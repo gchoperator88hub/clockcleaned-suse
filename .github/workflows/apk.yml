@@ -45,7 +45,6 @@ jobs:
       - name: Configure Android Permissions, SDK & Versioning
         run: |
           sed -i 's/targetSdkVersion = [0-9]*/targetSdkVersion = 29/' android/variables.gradle
-          sed -i 's/targetSdkVersion [0-9]*/targetSdkVersion 29/' android/app/build.gradle || true
           sed -i "s/versionCode 1/versionCode ${{ github.run_number }}/" android/app/build.gradle
           sed -i "s/versionName \"1.0\"/versionName \"1.0.${{ github.run_number }}\"/" android/app/build.gradle
 
