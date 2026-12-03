@@ -1,0 +1,106 @@
+
+name: Build APK - Android 4.0.4 Legacy Tablet
+
+on:
+  workflow_dispatch:
+  push:
+
+jobs:
+  legacy-apk:
+    runs-on: ubuntu-22.04
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node for Current Web App
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Build Web App
+        run: |
+          npm install
+          npm run build
+
+          if [ ! -f dist/index.html ]; then
+            echo "ERROR: dist/index.html not found"
+            exit 1
+          fi
+
+      - name: Setup Java 8
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 8
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Legacy Android SDK
+        run: |
+          yes | sdkmanager --licenses || true
+
+          sdkmanager \
+            "platform-tools" \
+            "platforms;android-23" \
+            "build-tools;23.0.3"
+
+      - name: Setup Legacy Cordova
+        run: |
+          npm install -g cordova@7.1.0
+
+      - name: Create Android 4 Project
+        run: |
+          cordova create legacy-tablet com.gchgch.clock.legacy Clock
+
+          cd legacy-tablet
+
+          cordova platform add android@5.2.2
+
+      - name: Copy Clock App
+        run: |
+          rm -rf legacy-tablet/www/*
+
+          cp -R dist/. legacy-tablet/www/
+
+      - name: Configure Android 4 Compatibility
+        run: |
+          python3 - <<'PY'
+          p = "legacy-tablet/config.xml"
+
+          s = open(p).read()
+
+          settings = """
+              <preference name="android-minSdkVersion" value="14" />
+              <preference name="android-targetSdkVersion" value="22" />
+              <preference name="Fullscreen" value="true" />
+              <preference name="KeepRunning" value="true" />
+          """
+
+          s = s.replace("</widget>", settings + "\n</widget>")
+
+          open(p, "w").write(s)
+          PY
+
+      - name: Build Legacy APK
+        run: |
+          cd legacy-tablet
+
+          cordova build android --debug
+
+          APK=$(find platforms/android -name "*.apk" -type f | head -n 1)
+
+          if [ -z "$APK" ]; then
+            echo "ERROR: Legacy APK was not generated"
+            exit 1
+          fi
+
+          mkdir -p ../legacy-output
+          cp "$APK" ../legacy-output/clock-android-4.0.4.apk
+
+      - name: Upload Separate Legacy APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: clock-android-4.0.4
+          path: legacy-output/clock-android-4.0.4.apk

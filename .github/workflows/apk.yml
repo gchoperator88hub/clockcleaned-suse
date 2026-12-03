@@ -10,6 +10,13 @@ jobs:
 
     env:
       ELECTRON_SKIP_BINARY_DOWNLOAD: 1
+      # PERMANENT signing identity. It is written into this file once and never changes,
+      # so every new APK has the SAME signature and installs OVER the old app (no uninstall).
+      # Do not edit CLOCK_KS_B64 / passwords / alias. Expected certificate SHA-256 is checked below.
+      CLOCK_KS_B64: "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"
+      CLOCK_KS_PASS: clockpass2026
+      CLOCK_KS_ALIAS: clock
+      CLOCK_CERT_SHA256: ad9efae80b6455a8c738d9cde51c7f9a2bbf6acc8fbf9704d904f88a87dfeb4b
 
     steps:
       - uses: actions/checkout@v4
@@ -32,6 +39,7 @@ jobs:
           npm run build
 
           grep -rl tdPhoneFixes dist || (echo "NEW CODE IS NOT IN dist - add the phone block to src/app.js" && exit 1)
+          grep -rl tdXferV10 dist || (echo "EXPORT/IMPORT v10 IS NOT IN dist - replace the v9 block in src/app.js" && exit 1)
 
           echo '{"appId":"com.gchgch.clock","appName":"Clock","webDir":"dist","android":{"zoomEnabled":true}}' > capacitor.config.json
 
@@ -39,9 +47,12 @@ jobs:
 
       - name: Configure Android Permissions, SDK & Versioning
         run: |
+          # versionCode = minutes since 1970: always grows, always higher than any older build
+          VC=$(( $(date +%s) / 60 ))
           sed -i 's/targetSdkVersion = [0-9]*/targetSdkVersion = 29/' android/variables.gradle
-          sed -i "s/versionCode 1/versionCode ${{ github.run_number }}/" android/app/build.gradle
-          sed -i "s/versionName \"1.0\"/versionName \"1.0.${{ github.run_number }}\"/" android/app/build.gradle
+          sed -i "s/versionCode 1/versionCode $VC/" android/app/build.gradle
+          sed -i "s/versionName \"1.0\"/versionName \"1.0.$VC\"/" android/app/build.gradle
+          grep -q "versionCode $VC" android/app/build.gradle || (echo "versionCode was not set" && exit 1)
 
           python3 -c '
           p = "android/app/src/main/AndroidManifest.xml"
@@ -56,29 +67,24 @@ jobs:
 
           npx cap sync android
 
-      - name: Build & Sign with Permanent Deterministic Keystore
+      - name: Build & Sign with the permanent keystore
         run: |
-          # Generate a 100% deterministic EC P-256 key from a fixed seed file (no OpenSSL RSA blinding)
-          python3 -c '
-          import hashlib
-          from cryptography.hazmat.primitives.asymmetric import ec
-          from cryptography.hazmat.primitives import serialization
-          seed = hashlib.sha256(b"com.gchgch.clock.permanent.signing.seed.2026").digest()
-          priv_val = int.from_bytes(seed, "big")
-          key = ec.derive_private_key(priv_val, ec.SECP256R1())
-          open("/tmp/perm_key.pem", "wb").write(
-              key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.TraditionalOpenSSL, serialization.NoEncryption())
-          )
-          '
-          openssl req -new -x509 -key /tmp/perm_key.pem -out /tmp/perm_cert.pem -days 36500 -subj "/CN=ClockApp" -set_serial 1
-          openssl pkcs12 -export -in /tmp/perm_cert.pem -inkey /tmp/perm_key.pem -out /tmp/perm.p12 -name clock -passout pass:123456
-          keytool -importkeystore -srckeystore /tmp/perm.p12 -srcstoretype PKCS12 -srcstorepass 123456 -destkeystore /tmp/perm.jks -deststoretype JKS -deststorepass 123456 -alias clock
+          echo "$CLOCK_KS_B64" | base64 -d > /tmp/clock.p12
+          keytool -list -keystore /tmp/clock.p12 -storepass "$CLOCK_KS_PASS" -alias "$CLOCK_KS_ALIAS" > /dev/null || (echo "KEYSTORE IS BROKEN" && exit 1)
 
           cd android
           chmod +x gradlew
           ./gradlew assembleDebug
-          APKSIGNER="$(find "$ANDROID_HOME/build-tools" -name apksigner | sort | tail -n 1)"
-          "$APKSIGNER" sign --ks /tmp/perm.jks --ks-pass pass:123456 --key-pass pass:123456 app/build/outputs/apk/debug/app-debug.apk
+
+          APK=app/build/outputs/apk/debug/app-debug.apk
+          APKSIGNER="$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)"
+          "$APKSIGNER" sign --ks /tmp/clock.p12 --ks-key-alias "$CLOCK_KS_ALIAS" --ks-pass pass:"$CLOCK_KS_PASS" --key-pass pass:"$CLOCK_KS_PASS" "$APK"
+          "$APKSIGNER" verify --verbose --print-certs "$APK" | tee /tmp/verify.txt
+
+          GOT="$(grep -m1 'certificate SHA-256 digest' /tmp/verify.txt | sed 's/.*: //' | tr -d ' :' | tr 'A-F' 'a-f')"
+          echo "APK certificate SHA-256: $GOT"
+          [ "$GOT" = "$CLOCK_CERT_SHA256" ] || (echo "SIGNATURE DIFFERS FROM THE PERMANENT ONE - STOP" && exit 1)
+          rm -f /tmp/clock.p12
 
       - uses: actions/upload-artifact@v4
         with:

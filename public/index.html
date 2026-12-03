@@ -5299,7 +5299,7 @@ window.addEventListener('DOMContentLoaded', () => {
         row.insertAdjacentHTML('beforeend',
           '<button type="button" class="pa-bell" title="Мелодія-нагадування для цієї півгодини">🔕</button>' +
           '<span class="pa-wrap" data-mode="b">' +
-            '<select class="pa-mode" title="Коли грати мелодію"><option value="b">за</option><option value="i">о</option></select>' +
+            '<select class="pa-mode" title="Коли грати мелодію"><option value="i">о</option><option value="b">за</option></select>' +
             '<input type="number" class="pa-min" min="0" max="15" step="1" title="за скільки хвилин до початку (0–15)">' +
             '<input type="text" class="pa-at" inputmode="numeric" maxlength="2" list="' + (s % 2 ? 'pa-dl-b' : 'pa-dl-a') + '" title="хвилина всередині півгодини (можна ввести вручну, ↑↓ або вибрати зі списку)">' +
             '<small class="pa-ub">хв до початку</small>' +
