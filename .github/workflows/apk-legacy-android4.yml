@@ -11,7 +11,7 @@ jobs:
     env:
       ELECTRON_SKIP_BINARY_DOWNLOAD: 1
       SKIP_JDK_VERSION_CHECK: '1'
-      CORDOVA_ANDROID_GRADLE_DISTRIBUTION_URL: 'https://gradle.org'
+      CORDOVA_ANDROID_GRADLE_DISTRIBUTION_URL: 'file:///tmp/gradle-2.14.1-all.zip'
 
     steps:
       - name: Checkout Repository
@@ -75,7 +75,7 @@ jobs:
           distribution: temurin
           java-version: 17
 
-      - name: Install Legacy Android SDK & Gradle Wrapper Template
+      - name: Install Legacy Android SDK & Pre-download Gradle 2.14.1
         run: |
           export ANDROID_HOME=/usr/local/lib/android/sdk
           export ANDROID_SDK_ROOT=/usr/local/lib/android/sdk
@@ -88,6 +88,9 @@ jobs:
             "platform-tools" \
             "platforms;android-23" \
             "build-tools;23.0.3"
+
+          curl -fL "https://gradle.org" -o /tmp/gradle-2.14.1-all.zip
+          unzip -tq /tmp/gradle-2.14.1-all.zip
 
           mkdir -p "$ANDROID_HOME/tools/templates/gradle/wrapper"
           (cd "$ANDROID_HOME/tools/templates/gradle/wrapper" && touch settings.gradle && gradle wrapper --gradle-version 2.14.1 && rm -f settings.gradle)
@@ -131,8 +134,7 @@ jobs:
 
       - name: Build Legacy APK
         run: |
-          find legacy-tablet/platforms/android -type f \( -name "*.js" -o -name "*.gradle" -o -name "*.properties" \) | while read f; do
-            sed -i 's|http://services.gradle.org|https://gradle.org|g' "$f"
+          find legacy-tablet/platforms/android -type f \( -name "*.gradle" -o -name "*.properties" \) | while read f; do
             sed -i 's|jcenter()|google()\n        mavenCentral()|g' "$f"
           done
 
