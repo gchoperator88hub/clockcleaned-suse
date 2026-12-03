@@ -204,17 +204,38 @@ jobs:
           (cd legacy-build/bin && "$BT/aapt" add unsigned.apk classes.dex)
           "$BT/zipalign" -f 4 legacy-build/bin/unsigned.apk legacy-build/bin/aligned.apk
 
+          # Generate 100% deterministic RSA-2048 key (compatible with Android 4.0.4 minSdkVersion 14)
           python3 - <<'PY'
           import hashlib
-          from cryptography.hazmat.primitives.asymmetric import ec
+          from cryptography.hazmat.primitives.asymmetric import rsa
           from cryptography.hazmat.primitives import serialization
-          seed = hashlib.sha256(b"com.gchgch.clock.legacy.permanent.seed.2026").digest()
-          key = ec.derive_private_key(int.from_bytes(seed, "big"), ec.SECP256R1())
+
+          def det_prime(label):
+              raw = bytearray()
+              for i in range(4):
+                  raw.extend(hashlib.sha256(f"{label}:{i}".encode()).digest())
+              raw[0] |= 0xC0
+              raw[-1] |= 0x01
+              n = int.from_bytes(raw, "big")
+              while True:
+                  if pow(2, n - 1, n) == 1 and pow(3, n - 1, n) == 1 and pow(5, n - 1, n) == 1 and pow(7, n - 1, n) == 1:
+                      return n
+                  n += 2
+
+          p = det_prime("com.gchgch.clock.legacy.rsa.p.2026")
+          q = det_prime("com.gchgch.clock.legacy.rsa.q.2026")
+          if p < q:
+              p, q = q, p
+          n = p * q
+          e = 65537
+          d = pow(e, -1, (p - 1) * (q - 1))
+          pub = rsa.RSAPublicNumbers(e, n)
+          priv = rsa.RSAPrivateNumbers(p, q, d, d % (p - 1), d % (q - 1), pow(q, -1, p), pub).private_key()
           open("/tmp/legacy_key.pem", "wb").write(
-              key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.TraditionalOpenSSL, serialization.NoEncryption())
+              priv.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.TraditionalOpenSSL, serialization.NoEncryption())
           )
           PY
-          openssl req -new -x509 -key /tmp/legacy_key.pem -out /tmp/legacy_cert.pem -days 36500 -subj "/CN=ClockLegacy" -set_serial 1
+          openssl req -new -x509 -sha1 -key /tmp/legacy_key.pem -out /tmp/legacy_cert.pem -days 36500 -subj "/CN=ClockLegacy" -set_serial 1
           openssl pkcs12 -export -in /tmp/legacy_cert.pem -inkey /tmp/legacy_key.pem -out /tmp/legacy.p12 -name clocklegacy -passout pass:123456
           keytool -importkeystore -srckeystore /tmp/legacy.p12 -srcstoretype PKCS12 -srcstorepass 123456 -destkeystore /tmp/legacy.jks -deststoretype JKS -deststorepass 123456 -alias clocklegacy
 
