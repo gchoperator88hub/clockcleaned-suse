@@ -11,7 +11,6 @@ jobs:
     env:
       ELECTRON_SKIP_BINARY_DOWNLOAD: 1
       SKIP_JDK_VERSION_CHECK: '1'
-      CORDOVA_ANDROID_GRADLE_DISTRIBUTION_URL: 'file:///tmp/gradle-2.14.1-all.zip'
 
     steps:
       - name: Checkout Repository
@@ -69,86 +68,163 @@ jobs:
             exit 1
           fi
 
-      - name: Setup JDK 17 for SDK Manager & Gradle Wrapper
+      - name: Setup JDK 17 for SDK Manager
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: 17
 
-      - name: Install Legacy Android SDK & Pre-download Gradle 2.14.1
+      - name: Install Android SDK Platform 23 & Build-Tools 28.0.3
         run: |
           export ANDROID_HOME=/usr/local/lib/android/sdk
-          export ANDROID_SDK_ROOT=/usr/local/lib/android/sdk
           echo "ANDROID_HOME=$ANDROID_HOME" >> $GITHUB_ENV
-          echo "ANDROID_SDK_ROOT=$ANDROID_SDK_ROOT" >> $GITHUB_ENV
-          echo "$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$PATH" >> $GITHUB_PATH
-
           yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses || true
           $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager \
-            "platform-tools" \
             "platforms;android-23" \
-            "build-tools;23.0.3"
+            "build-tools;28.0.3"
 
-          curl -fL -A "Mozilla/5.0" "https://gradle.org" -o /tmp/gradle-2.14.1-all.zip
-          unzip -tq /tmp/gradle-2.14.1-all.zip
-
-          mkdir -p "$ANDROID_HOME/tools/templates/gradle/wrapper"
-          (cd "$ANDROID_HOME/tools/templates/gradle/wrapper" && touch settings.gradle && gradle wrapper --gradle-version 2.14.1 && rm -f settings.gradle)
-
-      - name: Switch to JDK 8 for Cordova 5.2.2
+      - name: Switch to JDK 8 for Android 4.0.4 Bytecode Compatibility
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: 8
 
-      - name: Setup Legacy Cordova
+      - name: Build & Sign Android 4.0.4 APK Directly (No Gradle Needed)
         run: |
-          npm install -g cordova@7.1.0
+          rm -rf legacy-build legacy-output
+          mkdir -p legacy-build/src/com/gchgch/clock/legacy
+          mkdir -p legacy-build/assets/www
+          mkdir -p legacy-build/res/values
+          mkdir -p legacy-build/obj
+          mkdir -p legacy-build/bin
+          mkdir -p legacy-output
 
-      - name: Create Android 4 Project
-        run: |
-          rm -rf legacy-tablet
-          cordova create legacy-tablet com.gchgch.clock.legacy Clock
-          cd legacy-tablet
-          cordova platform add android@5.2.2
+          cp -R dist/. legacy-build/assets/www/
 
-      - name: Copy Clock App
-        run: |
-          rm -rf legacy-tablet/www/*
-          cp -R dist/. legacy-tablet/www/
+          cat << 'EOF' > legacy-build/res/values/strings.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <string name="app_name">Clock</string>
+          </resources>
+          EOF
 
-      - name: Configure Android 4 Compatibility
-        run: |
+          cat << EOF > legacy-build/AndroidManifest.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://android.com"
+              package="com.gchgch.clock.legacy"
+              android:versionCode="${{ github.run_number }}"
+              android:versionName="1.0.${{ github.run_number }}-ics">
+
+              <uses-sdk android:minSdkVersion="14" android:targetSdkVersion="22" />
+              <uses-permission android:name="android.permission.INTERNET" />
+              <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" />
+              <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" />
+
+              <application
+                  android:label="@string/app_name"
+                  android:hardwareAccelerated="true"
+                  android:theme="@android:style/Theme.NoTitleBar.Fullscreen">
+                  <activity
+                      android:name=".MainActivity"
+                      android:configChanges="orientation|screenSize|keyboardHidden"
+                      android:windowSoftInputMode="adjustResize">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          EOF
+
+          cat << 'EOF' > legacy-build/src/com/gchgch/clock/legacy/MainActivity.java
+          package com.gchgch.clock.legacy;
+
+          import android.app.Activity;
+          import android.os.Build;
+          import android.os.Bundle;
+          import android.webkit.WebChromeClient;
+          import android.webkit.WebSettings;
+          import android.webkit.WebView;
+          import android.webkit.WebViewClient;
+
+          public class MainActivity extends Activity {
+              private WebView webView;
+
+              @Override
+              protected void onCreate(Bundle savedInstanceState) {
+                  super.onCreate(savedInstanceState);
+                  webView = new WebView(this);
+                  setContentView(webView);
+
+                  WebSettings s = webView.getSettings();
+                  s.setJavaScriptEnabled(true);
+                  s.setDomStorageEnabled(true);
+                  s.setDatabaseEnabled(true);
+                  s.setAllowFileAccess(true);
+                  s.setBuiltInZoomControls(true);
+                  s.setSupportZoom(true);
+
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.JELLY_BEAN) {
+                      s.setAllowFileAccessFromFileURLs(true);
+                      s.setAllowUniversalAccessFromFileURLs(true);
+                  }
+
+                  s.setDatabasePath(getApplicationContext().getDir("databases", MODE_PRIVATE).getPath());
+                  webView.setWebChromeClient(new WebChromeClient());
+                  webView.setWebViewClient(new WebViewClient());
+                  webView.loadUrl("file:///android_asset/www/index.html");
+              }
+
+              @Override
+              public void onBackPressed() {
+                  if (webView != null && webView.canGoBack()) {
+                      webView.goBack();
+                  } else {
+                      super.onBackPressed();
+                  }
+              }
+          }
+          EOF
+
+          BT="$ANDROID_HOME/build-tools/28.0.3"
+          AJAR="$ANDROID_HOME/platforms/android-23/android.jar"
+
+          # 1. Generate R.java
+          "$BT/aapt" package -f -m -J legacy-build/src -M legacy-build/AndroidManifest.xml -S legacy-build/res -I "$AJAR"
+
+          # 2. Compile Java -> .class (Java 1.7 target for Android 4.0.4 Dalvik)
+          javac -source 1.7 -target 1.7 -bootclasspath "$AJAR" -d legacy-build/obj \
+            legacy-build/src/com/gchgch/clock/legacy/*.java
+
+          # 3. Convert .class -> classes.dex
+          "$BT/dx" --dex --output=legacy-build/bin/classes.dex legacy-build/obj
+
+          # 4. Package resources + assets into unaligned APK
+          "$BT/aapt" package -f -M legacy-build/AndroidManifest.xml -S legacy-build/res -A legacy-build/assets -I "$AJAR" -F legacy-build/bin/unsigned.apk
+
+          # 5. Add classes.dex into the APK
+          (cd legacy-build/bin && "$BT/aapt" add unsigned.apk classes.dex)
+
+          # 6. Zipalign
+          "$BT/zipalign" -f 4 legacy-build/bin/unsigned.apk legacy-build/bin/aligned.apk
+
+          # 7. Sign with permanent deterministic EC key
           python3 - <<'PY'
-          p = "legacy-tablet/config.xml"
-          s = open(p).read()
-          settings = """
-              <preference name="android-minSdkVersion" value="14" />
-              <preference name="android-targetSdkVersion" value="22" />
-              <preference name="Fullscreen" value="true" />
-              <preference name="KeepRunning" value="true" />
-          """
-          s = s.replace("</widget>", settings + "\n</widget>")
-          open(p, "w").write(s)
+          import hashlib
+          from cryptography.hazmat.primitives.asymmetric import ec
+          from cryptography.hazmat.primitives import serialization
+          seed = hashlib.sha256(b"com.gchgch.clock.legacy.permanent.seed.2026").digest()
+          key = ec.derive_private_key(int.from_bytes(seed, "big"), ec.SECP256R1())
+          open("/tmp/legacy_key.pem", "wb").write(
+              key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.TraditionalOpenSSL, serialization.NoEncryption())
+          )
           PY
+          openssl req -new -x509 -key /tmp/legacy_key.pem -out /tmp/legacy_cert.pem -days 36500 -subj "/CN=ClockLegacy" -set_serial 1
+          openssl pkcs12 -export -in /tmp/legacy_cert.pem -inkey /tmp/legacy_key.pem -out /tmp/legacy.p12 -name clocklegacy -passout pass:123456
+          keytool -importkeystore -srckeystore /tmp/legacy.p12 -srcstoretype PKCS12 -srcstorepass 123456 -destkeystore /tmp/legacy.jks -deststoretype JKS -deststorepass 123456 -alias clocklegacy
 
-      - name: Build Legacy APK
-        run: |
-          find legacy-tablet/platforms/android -type f \( -name "*.gradle" -o -name "*.properties" \) | while read f; do
-            sed -i 's|jcenter()|google()\n        mavenCentral()|g' "$f"
-          done
-
-          cd legacy-tablet
-          cordova build android --debug
-
-          APK=$(find platforms/android -name "*.apk" -type f | head -n 1)
-          if [ -z "$APK" ]; then
-            echo "ERROR: Legacy APK was not generated"
-            exit 1
-          fi
-
-          mkdir -p ../legacy-output
-          cp "$APK" ../legacy-output/clock-android-4.0.4.apk
+          "$BT/apksigner" sign --ks /tmp/legacy.jks --ks-pass pass:123456 --key-pass pass:123456 --out legacy-output/clock-android-4.0.4.apk legacy-build/bin/aligned.apk
 
       - name: Upload Separate Legacy APK Artifact
         uses: actions/upload-artifact@v4
