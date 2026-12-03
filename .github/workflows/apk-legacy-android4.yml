@@ -89,7 +89,7 @@ jobs:
           distribution: temurin
           java-version: 8
 
-      - name: Build & Sign Android 4.0.4 APK Directly (No Gradle Needed)
+      - name: Build & Sign Android 4.0.4 APK Directly
         run: |
           rm -rf legacy-build legacy-output
           mkdir -p legacy-build/src/com/gchgch/clock/legacy
@@ -101,19 +101,23 @@ jobs:
 
           cp -R dist/. legacy-build/assets/www/
 
-          cat << 'EOF' > legacy-build/res/values/strings.xml
-          <?xml version="1.0" encoding="utf-8"?>
+          python3 - <<'PY'
+          import os
+
+          run_num = os.environ.get("GITHUB_RUN_NUMBER", "1")
+
+          strings_xml = '''<?xml version="1.0" encoding="utf-8"?>
           <resources>
               <string name="app_name">Clock</string>
           </resources>
-          EOF
+          '''
+          open("legacy-build/res/values/strings.xml", "w").write(strings_xml.strip() + "\n")
 
-          cat << EOF > legacy-build/AndroidManifest.xml
-          <?xml version="1.0" encoding="utf-8"?>
+          manifest_xml = f'''<?xml version="1.0" encoding="utf-8"?>
           <manifest xmlns:android="http://android.com"
               package="com.gchgch.clock.legacy"
-              android:versionCode="${{ github.run_number }}"
-              android:versionName="1.0.${{ github.run_number }}-ics">
+              android:versionCode="{run_num}"
+              android:versionName="1.0.{run_num}-ics">
 
               <uses-sdk android:minSdkVersion="14" android:targetSdkVersion="22" />
               <uses-permission android:name="android.permission.INTERNET" />
@@ -135,10 +139,10 @@ jobs:
                   </activity>
               </application>
           </manifest>
-          EOF
+          '''
+          open("legacy-build/AndroidManifest.xml", "w").write(manifest_xml.strip() + "\n")
 
-          cat << 'EOF' > legacy-build/src/com/gchgch/clock/legacy/MainActivity.java
-          package com.gchgch.clock.legacy;
+          main_java = '''package com.gchgch.clock.legacy;
 
           import android.app.Activity;
           import android.os.Build;
@@ -185,31 +189,20 @@ jobs:
                   }
               }
           }
-          EOF
+          '''
+          open("legacy-build/src/com/gchgch/clock/legacy/MainActivity.java", "w").write(main_java.strip() + "\n")
+          PY
 
           BT="$ANDROID_HOME/build-tools/28.0.3"
           AJAR="$ANDROID_HOME/platforms/android-23/android.jar"
 
-          # 1. Generate R.java
           "$BT/aapt" package -f -m -J legacy-build/src -M legacy-build/AndroidManifest.xml -S legacy-build/res -I "$AJAR"
-
-          # 2. Compile Java -> .class (Java 1.7 target for Android 4.0.4 Dalvik)
-          javac -source 1.7 -target 1.7 -bootclasspath "$AJAR" -d legacy-build/obj \
-            legacy-build/src/com/gchgch/clock/legacy/*.java
-
-          # 3. Convert .class -> classes.dex
+          javac -source 1.7 -target 1.7 -bootclasspath "$AJAR" -d legacy-build/obj legacy-build/src/com/gchgch/clock/legacy/*.java
           "$BT/dx" --dex --output=legacy-build/bin/classes.dex legacy-build/obj
-
-          # 4. Package resources + assets into unaligned APK
           "$BT/aapt" package -f -M legacy-build/AndroidManifest.xml -S legacy-build/res -A legacy-build/assets -I "$AJAR" -F legacy-build/bin/unsigned.apk
-
-          # 5. Add classes.dex into the APK
           (cd legacy-build/bin && "$BT/aapt" add unsigned.apk classes.dex)
-
-          # 6. Zipalign
           "$BT/zipalign" -f 4 legacy-build/bin/unsigned.apk legacy-build/bin/aligned.apk
 
-          # 7. Sign with permanent deterministic EC key
           python3 - <<'PY'
           import hashlib
           from cryptography.hazmat.primitives.asymmetric import ec
