@@ -68,13 +68,13 @@ jobs:
             exit 1
           fi
 
-      - name: Setup JDK 17 for SDK Manager
+      - name: Setup JDK 17 for SDK Manager & Gradle Wrapper
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: 17
 
-      - name: Install Legacy Android SDK
+      - name: Install Legacy Android SDK & Gradle 2.14.1 Wrapper Template
         run: |
           export ANDROID_HOME=/usr/local/lib/android/sdk
           export ANDROID_SDK_ROOT=/usr/local/lib/android/sdk
@@ -87,6 +87,9 @@ jobs:
             "platform-tools" \
             "platforms;android-23" \
             "build-tools;23.0.3"
+
+          mkdir -p "$ANDROID_HOME/tools/templates/gradle/wrapper"
+          (cd "$ANDROID_HOME/tools/templates/gradle/wrapper" && gradle wrapper --gradle-version 2.14.1)
 
       - name: Switch to JDK 8 for Cordova 5.2.2
         uses: actions/setup-java@v4
@@ -127,9 +130,6 @@ jobs:
 
       - name: Build Legacy APK
         run: |
-          mkdir -p "$ANDROID_HOME/tools/templates/gradle/wrapper"
-          (cd "$ANDROID_HOME/tools/templates/gradle/wrapper" && gradle wrapper --gradle-version 2.14.1)
-
           cd legacy-tablet
           cordova build android --debug
 
