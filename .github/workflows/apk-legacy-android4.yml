@@ -11,6 +11,7 @@ jobs:
     env:
       ELECTRON_SKIP_BINARY_DOWNLOAD: 1
       SKIP_JDK_VERSION_CHECK: '1'
+      CORDOVA_ANDROID_GRADLE_DISTRIBUTION_URL: 'https://gradle.org'
 
     steps:
       - name: Checkout Repository
@@ -74,7 +75,7 @@ jobs:
           distribution: temurin
           java-version: 17
 
-      - name: Install Legacy Android SDK & Gradle 2.14.1 Wrapper Template
+      - name: Install Legacy Android SDK & Gradle Wrapper Template
         run: |
           export ANDROID_HOME=/usr/local/lib/android/sdk
           export ANDROID_SDK_ROOT=/usr/local/lib/android/sdk
@@ -130,6 +131,11 @@ jobs:
 
       - name: Build Legacy APK
         run: |
+          find legacy-tablet/platforms/android -type f \( -name "*.js" -o -name "*.gradle" -o -name "*.properties" \) | while read f; do
+            sed -i 's|http://services.gradle.org|https://gradle.org|g' "$f"
+            sed -i 's|jcenter()|google()\n        mavenCentral()|g' "$f"
+          done
+
           cd legacy-tablet
           cordova build android --debug
 
