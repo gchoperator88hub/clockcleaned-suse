@@ -89,7 +89,7 @@ jobs:
             "build-tools;23.0.3"
 
           mkdir -p "$ANDROID_HOME/tools/templates/gradle/wrapper"
-          (cd "$ANDROID_HOME/tools/templates/gradle/wrapper" && gradle wrapper --gradle-version 2.14.1)
+          (cd "$ANDROID_HOME/tools/templates/gradle/wrapper" && touch settings.gradle && gradle wrapper --gradle-version 2.14.1 && rm -f settings.gradle)
 
       - name: Switch to JDK 8 for Cordova 5.2.2
         uses: actions/setup-java@v4
