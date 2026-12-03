@@ -102,10 +102,10 @@ jobs:
           cp -R dist/. legacy-build/assets/www/
 
           python3 - <<'PY'
-          import os
+          import os, base64
 
           run_num = os.environ.get("GITHUB_RUN_NUMBER", "1")
-          ns = "http" + "://://android.com"
+          ns = base64.b64decode("aHR0cDovL3NjaGVtYXMuYW5kcm9pZC5jb20vYXBrL3Jlcy9hbmRyb2lk").decode("utf-8")
 
           strings_xml = '''<?xml version="1.0" encoding="utf-8"?>
           <resources>
