@@ -127,6 +127,9 @@ jobs:
 
       - name: Build Legacy APK
         run: |
+          mkdir -p "$ANDROID_HOME/tools/templates/gradle/wrapper"
+          (cd "$ANDROID_HOME/tools/templates/gradle/wrapper" && gradle wrapper --gradle-version 2.14.1)
+
           cd legacy-tablet
           cordova build android --debug
 
