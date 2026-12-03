@@ -1,4 +1,3 @@
-
 name: Build APK - Android 4.0.4 Legacy Tablet
 
 on:
@@ -9,6 +8,10 @@ jobs:
   legacy-apk:
     runs-on: ubuntu-22.04
 
+    env:
+      ELECTRON_SKIP_BINARY_DOWNLOAD: 1
+      SKIP_JDK_VERSION_CHECK: '1'
+
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
@@ -18,9 +21,46 @@ jobs:
         with:
           node-version: 20
 
-      - name: Build Web App
+      - name: Transpile Web App for Android 4.0.4 (ES5 + CSS Vars Polyfill)
         run: |
           npm install
+          npm install --no-save @vitejs/plugin-legacy terser css-vars-ponyfill core-js regenerator-runtime
+
+          python3 - <<'PY'
+          import os, glob
+
+          candidates = ["src/main.js", "main.js", "src/app.js", "app.js"] + glob.glob("src/**/*.js", recursive=True)
+          polyfill = """import "core-js/stable";
+          import "regenerator-runtime/runtime";
+          import cssVars from "css-vars-ponyfill";
+          cssVars({ watch: true, onlyLegacy: false });
+          """
+          for p in candidates:
+              if os.path.isfile(p):
+                  s = open(p, encoding="utf-8").read()
+                  if "bootstrapApp" in s or "main" in os.path.basename(p):
+                      if "css-vars-ponyfill" not in s:
+                          open(p, "w", encoding="utf-8").write(polyfill + "\n" + s)
+                      break
+
+          vite_cfg = """import { defineConfig } from "vite";
+          import legacy from "@vitejs/plugin-legacy";
+
+          export default defineConfig({
+            base: "./",
+            plugins: [
+              legacy({
+                targets: ["android >= 4", "ios >= 6"],
+                additionalLegacyPolyfills: ["regenerator-runtime/runtime"],
+                renderLegacyChunks: true,
+                modernPolyfills: true
+              })
+            ]
+          });
+          """
+          open("vite.config.js", "w", encoding="utf-8").write(vite_cfg)
+          PY
+
           npm run build
 
           if [ ! -f dist/index.html ]; then
@@ -28,11 +68,11 @@ jobs:
             exit 1
           fi
 
-      - name: Setup Java 8
+      - name: Setup JDK 17 for SDK Manager
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: 8
+          java-version: 17
 
       - name: Setup Android SDK
         uses: android-actions/setup-android@v3
@@ -40,11 +80,16 @@ jobs:
       - name: Install Legacy Android SDK
         run: |
           yes | sdkmanager --licenses || true
-
           sdkmanager \
             "platform-tools" \
             "platforms;android-23" \
             "build-tools;23.0.3"
+
+      - name: Switch to JDK 8 for Cordova 5.2.2
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 8
 
       - name: Setup Legacy Cordova
         run: |
@@ -52,45 +97,37 @@ jobs:
 
       - name: Create Android 4 Project
         run: |
+          rm -rf legacy-tablet
           cordova create legacy-tablet com.gchgch.clock.legacy Clock
-
           cd legacy-tablet
-
           cordova platform add android@5.2.2
 
       - name: Copy Clock App
         run: |
           rm -rf legacy-tablet/www/*
-
           cp -R dist/. legacy-tablet/www/
 
       - name: Configure Android 4 Compatibility
         run: |
           python3 - <<'PY'
           p = "legacy-tablet/config.xml"
-
           s = open(p).read()
-
           settings = """
               <preference name="android-minSdkVersion" value="14" />
               <preference name="android-targetSdkVersion" value="22" />
               <preference name="Fullscreen" value="true" />
               <preference name="KeepRunning" value="true" />
           """
-
           s = s.replace("</widget>", settings + "\n</widget>")
-
           open(p, "w").write(s)
           PY
 
       - name: Build Legacy APK
         run: |
           cd legacy-tablet
-
           cordova build android --debug
 
           APK=$(find platforms/android -name "*.apk" -type f | head -n 1)
-
           if [ -z "$APK" ]; then
             echo "ERROR: Legacy APK was not generated"
             exit 1
