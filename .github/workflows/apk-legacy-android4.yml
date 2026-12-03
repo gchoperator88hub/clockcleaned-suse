@@ -24,7 +24,7 @@ jobs:
       - name: Transpile Web App for Android 4.0.4 (ES5 + CSS Vars Polyfill)
         run: |
           npm install
-          npm install --no-save @vitejs/plugin-legacy terser css-vars-ponyfill core-js regenerator-runtime
+          npm install --no-save --legacy-peer-deps @vitejs/plugin-legacy@5 terser css-vars-ponyfill core-js regenerator-runtime
 
           python3 - <<'PY'
           import os, glob
