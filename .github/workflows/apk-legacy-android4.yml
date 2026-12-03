@@ -89,7 +89,7 @@ jobs:
             "platforms;android-23" \
             "build-tools;23.0.3"
 
-          curl -fL "https://gradle.org" -o /tmp/gradle-2.14.1-all.zip
+          curl -fL -A "Mozilla/5.0" "https://gradle.org" -o /tmp/gradle-2.14.1-all.zip
           unzip -tq /tmp/gradle-2.14.1-all.zip
 
           mkdir -p "$ANDROID_HOME/tools/templates/gradle/wrapper"
