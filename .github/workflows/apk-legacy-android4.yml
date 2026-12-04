@@ -4,6 +4,17 @@ name: Build APK - Android 4.0.4 Legacy Tablet
 # (no CSS grid, no CSS variables, old JavaScript). So this APK is a small native shell around the Crosswalk 23
 # browser engine (Chromium 53) + your web app, converted for that engine (grid -> flex, new JS syntax -> old, polyfills).
 # Same artifact name as before: clock-android-4.0.4
+#
+# v2 changes (everything that worked before is kept):
+#  1. The app's <script type="module" src="assets/main.js"> was only RENAMED to a normal script. main.js imports app.js
+#     (import/export) -> a normal script cannot do that, so ALL of app.js (week table, clock hands, alarms, settings) never ran on
+#     the old engine. Now main.js + app.js are BUNDLED into one old-style script (esbuild, chrome53).
+#  2. CSS min() / max() / clamp() (Chromium 79+) -> plain fallback values; "inset:" inside JS strings -> top/right/bottom/left.
+#  3. More polyfills: Element.scrollTo/scrollBy, toggleAttribute, matchAll ...
+#  4. Tablet fix for the settings panel (1/3 of the screen, visible gear button, close button).
+#  5. Native: screen stays on, CPU wake lock (alarms), melody can start without touch, real error text on screen if the
+#     engine cannot start (old Trekstore), remote debugging, red "!" error badge inside the web app.
+#  6. build-report.txt is uploaded as a second artifact (what was bundled / converted / what failed).
 
 on:
   workflow_dispatch:
@@ -80,7 +91,11 @@ jobs:
           if [ -f "vite.config.js" ] || [ -f "vite.config.ts" ] || [ -f "vite.config.mjs" ]; then
             npx vite build --outDir dist-old --base ./
           else
-            cp -r "$SRC_DIR"/. dist-old/
+            if [ "$SRC_DIR" = "." ]; then
+              tar --exclude=./dist-old --exclude=./node_modules --exclude=./.git --exclude=./.github --exclude=./legacy-build --exclude=./legacy-output -cf - . | tar -xf - -C dist-old
+            else
+              cp -r "$SRC_DIR"/. dist-old/
+            fi
             rm -rf dist-old/node_modules dist-old/.git dist-old/.github dist-old/legacy-build dist-old/legacy-output dist-old/dist-old
           fi
 
@@ -213,6 +228,50 @@ jobs:
               ['setPointerCapture', 'releasePointerCapture'].forEach(function (n) { def(Element.prototype, n, function () {}); });
               def(Element.prototype, 'hasPointerCapture', function () { return false; });
             }
+
+            /* ===== added: scroll helpers with options object (Chromium 61+), toggleAttribute, getAttributeNames ===== */
+            (function () {
+              function setPos(el, a, b) {
+                if (a && typeof a === 'object') { if (a.left != null) el.scrollLeft = a.left; if (a.top != null) el.scrollTop = a.top; }
+                else if (a !== undefined) { el.scrollLeft = +a || 0; el.scrollTop = +b || 0; }
+              }
+              function byPos(el, a, b) {
+                if (a && typeof a === 'object') { el.scrollLeft += a.left || 0; el.scrollTop += a.top || 0; }
+                else { el.scrollLeft += +a || 0; el.scrollTop += +b || 0; }
+              }
+              def(Element.prototype, 'scrollTo', function (a, b) { setPos(this, a, b); });
+              def(Element.prototype, 'scroll', function (a, b) { setPos(this, a, b); });
+              def(Element.prototype, 'scrollBy', function (a, b) { byPos(this, a, b); });
+              ['scrollTo', 'scroll'].forEach(function (n) {
+                var orig = W[n];
+                if (typeof orig !== 'function') return;
+                W[n] = function (a, b) {
+                  if (a && typeof a === 'object') return orig.call(W, a.left != null ? a.left : (W.pageXOffset || 0), a.top != null ? a.top : (W.pageYOffset || 0));
+                  return orig.call(W, a, b);
+                };
+              });
+              var origBy = W.scrollBy;
+              if (typeof origBy === 'function') W.scrollBy = function (a, b) {
+                if (a && typeof a === 'object') return origBy.call(W, a.left || 0, a.top || 0);
+                return origBy.call(W, a, b);
+              };
+              def(Element.prototype, 'toggleAttribute', function (n, force) {
+                var has = this.hasAttribute(n), want = force === undefined ? !has : !!force;
+                if (want && !has) this.setAttribute(n, ''); else if (!want && has) this.removeAttribute(n);
+                return want;
+              });
+              def(Element.prototype, 'getAttributeNames', function () {
+                var r = [], a = this.attributes, i; for (i = 0; i < a.length; i++) r.push(a[i].name); return r;
+              });
+              def(O, 'getOwnPropertyDescriptors', function (obj) {
+                var r = {}; Object.getOwnPropertyNames(obj).forEach(function (k) { r[k] = Object.getOwnPropertyDescriptor(obj, k); }); return r;
+              });
+              def(S, 'matchAll', function (re) {
+                var s = String(this), g = new RegExp(re.source || re, (re.flags || '').replace('g', '') + 'g'), out = [], m;
+                while ((m = g.exec(s))) { out.push(m); if (m[0] === '') g.lastIndex++; }
+                return out[Symbol.iterator] ? out[Symbol.iterator]() : out;
+              });
+            })();
           })();
           EOF
 
@@ -307,6 +366,51 @@ jobs:
               return splitTop(sel, ',').map(function (s) { return trim(s) + suffix; }).join(',');
             }
 
+
+            /* ---- min() / max() / clamp() are unknown to Chromium 53: write a plain fallback declaration before them ---- */
+            function matchParen(s, i) {          // i = index of '('
+              var d = 0, q = '', c, j;
+              for (j = i; j < s.length; j++) {
+                c = s.charAt(j);
+                if (q) { if (c === '\\') j++; else if (c === q) q = ''; continue; }
+                if (c === '"' || c === "'") { q = c; continue; }
+                if (c === '(') d++; else if (c === ')') { d--; if (d === 0) return j; }
+              }
+              return -1;
+            }
+            function isFixedLen(v) { return /^-?[\d.]+(px|pt|pc|cm|mm|in|rem|em|ch|ex)$/i.test(v) || v === '0'; }
+            function pickMM(name, args) {
+              var i;
+              if (name === 'clamp') return args.length === 3 ? args[1] : args[0];
+              for (i = 0; i < args.length; i++) if (isFixedLen(args[i])) return args[i];
+              return args[0];
+            }
+            function resolveMM(s, st) {
+              var re = /(^|[^a-zA-Z0-9_-])(min|max|clamp)\(/i, m, res = '', rest = s, start, open, close, args, k;
+              while ((m = re.exec(rest))) {
+                start = m.index + m[1].length; open = start + m[2].length; close = matchParen(rest, open);
+                if (close < 0) break;
+                args = splitTop(rest.slice(open + 1, close), ',');
+                for (k = 0; k < args.length; k++) args[k] = resolveMM(trim(args[k]), st);
+                res += rest.slice(0, start) + pickMM(m[2].toLowerCase(), args);
+                rest = rest.slice(close + 1); st.changed = true;
+              }
+              return res + rest;
+            }
+            function mmDecls(prop, val) {
+              var imp = /\s*!important\s*$/i.test(val) ? ' !important' : '';
+              var body = trim(val.replace(/\s*!important\s*$/i, '')), st = { changed: false }, m, a, fx, rel, outv;
+              if ((prop === 'width' || prop === 'height') && (m = /^(min|max)\(/i.exec(body)) && matchParen(body, m[1].length) === body.length - 1) {
+                a = splitTop(body.slice(m[1].length + 1, -1), ',').map(function (x) { return resolveMM(trim(x), { changed: false }); });
+                if (a.length === 2 && isFixedLen(a[0]) !== isFixedLen(a[1])) {
+                  fx = isFixedLen(a[0]) ? a[0] : a[1]; rel = isFixedLen(a[0]) ? a[1] : a[0];
+                  return [prop + ':' + rel + imp, (m[1].toLowerCase() === 'min' ? 'max-' : 'min-') + prop + ':' + fx + imp];
+                }
+              }
+              outv = resolveMM(body, st);
+              return st.changed ? [prop + ':' + outv + imp] : null;
+            }
+
             function fixRule(sel, body) {
               var decls = splitTop(body, ';'), map = {}, order = [], i, kv, p, v, extra = [], out = [], imp;
               for (i = 0; i < decls.length; i++) {
@@ -329,6 +433,7 @@ jobs:
               for (i = 0; i < order.length; i++) {
                 var d = order[i];
                 if (d.raw !== undefined) { out.push(d.raw); continue; }
+                if (d.p && /(^|[^a-zA-Z0-9_-])(min|max|clamp)\(/i.test(d.v)) { var mmf = mmDecls(d.p, d.v); if (mmf) for (var mi = 0; mi < mmf.length; mi++) out.push(mmf[mi]); }
                 if (d.p === 'display' && isGrid) { out.push('display:' + (disp === 'inline-grid' ? 'inline-flex' : 'flex') + ';flex-wrap:wrap;align-content:flex-start'); continue; }
                 if (d.p === 'inset') { var ex = expandInset(d.v.replace(/\s*!important/i, '')); out.push(d.orig); if (ex) out.push(ex.replace(/;/g, (/!important/i.test(d.v) ? ' !important;' : ';')) + (/!important/i.test(d.v) ? ' !important' : '')); continue; }
                 out.push(d.orig);
@@ -416,7 +521,7 @@ jobs:
             function fix(el) {
               var t = el.textContent;
               if (!t || el.__tdLast === t) return;
-              if (!/grid|inset|gap/.test(t)) { el.__tdLast = t; return; }
+              if (!/grid|inset|gap|min\(|max\(|clamp\(/.test(t)) { el.__tdLast = t; return; }
               var o;
               try { o = window.tdFixCss(t); } catch (e) { el.__tdLast = t; return; }
               el.__tdLast = o;
@@ -439,6 +544,105 @@ jobs:
           })();
           EOF
 
+          cat > dist-old/td-diag.js <<'EOF'
+          /* td-diag: tiny error catcher for old tablets. Shows a small red "!" button ONLY when a script error happens.
+             Tap it to read the last errors (and tap "Close" to hide). Stored in sessionStorage only (never in app data / exports). */
+          (function () {
+            var W = window, errs = [], btn = null, box = null;
+            function save() { try { W.sessionStorage.setItem('td_diag', JSON.stringify(errs.slice(-30))); } catch (e) {} }
+            function ui() {
+              if (!document.body) return;
+              if (!btn) {
+                btn = document.createElement('div');
+                btn.id = 'td-diag-btn';
+                btn.style.cssText = 'position:fixed;left:4px;bottom:4px;width:26px;height:26px;line-height:26px;text-align:center;border-radius:13px;background:#d32f2f;color:#fff;font:bold 15px sans-serif;z-index:2147483647;opacity:.55;';
+                btn.textContent = '!';
+                btn.onclick = function () {
+                  if (box) { box.parentNode.removeChild(box); box = null; return; }
+                  box = document.createElement('div');
+                  box.style.cssText = 'position:fixed;left:4px;bottom:36px;right:4px;max-height:60%;overflow:auto;background:#fff;color:#900;border:2px solid #d32f2f;padding:8px;font:12px monospace;z-index:2147483647;white-space:pre-wrap;';
+                  box.textContent = 'Errors (' + errs.length + '):\n\n' + errs.slice(-12).join('\n\n') + '\n\n[tap red ! again to close]';
+                  document.body.appendChild(box);
+                };
+                document.body.appendChild(btn);
+              }
+              btn.textContent = errs.length > 9 ? '9+' : String(errs.length);
+            }
+            function add(s) {
+              errs.push(new Date().toTimeString().slice(0, 8) + ' ' + s);
+              if (errs.length > 60) errs.shift();
+              save(); ui();
+            }
+            W.addEventListener('error', function (e) {
+              if (e && e.target && e.target !== W && e.target.tagName) { add('LOAD ' + (e.target.src || e.target.href || e.target.tagName)); return; }
+              add((e.message || 'error') + ' @' + String(e.filename || '').split('/').pop() + ':' + (e.lineno || 0) + ':' + (e.colno || 0));
+            }, true);
+            W.addEventListener('unhandledrejection', function (e) { add('PROMISE ' + (e.reason && (e.reason.stack || e.reason.message) || e.reason)); });
+            W.tdDiagErrors = function () { return errs.slice(); };
+            if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', ui); else ui();
+          })();
+          EOF
+
+          cat > dist-old/td-tablet.js <<'EOF'
+          /* td-tablet: the app's "Android" code path is written for phones (settings panel = 92% of the screen and it covers the gear button).
+             On tablets (wide screens) this keeps the panel at about one third of the screen, keeps the gear button visible next to it,
+             adds a close button, and makes sure the panel can always be closed. Does nothing on phones. */
+          (function () {
+            var W = window;
+            function wide() { return Math.max(W.innerWidth, W.innerHeight) >= 900; }
+            function ready(fn) { if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', fn); else fn(); }
+            ready(function () {
+              try {
+                var panel = document.getElementById('panel'), gear = document.querySelector('.gear-btn');
+                if (!panel) return;
+
+                function closePanel() {
+                  panel.classList.remove('open');
+                  panel.setAttribute('aria-hidden', 'true');
+                  var mw = document.getElementById('master-widget'); if (mw) mw.classList.remove('panel-push-active');
+                }
+
+                // close button (always inside the panel, top right)
+                var x = document.getElementById('td-panel-close');
+                if (!x) {
+                  x = document.createElement('button');
+                  x.id = 'td-panel-close';
+                  x.type = 'button';
+                  x.textContent = '\u2715';
+                  x.setAttribute('aria-label', 'Close settings');
+                  x.style.cssText = 'position:absolute;top:6px;right:10px;width:40px;height:40px;font-size:22px;line-height:36px;padding:0;border:1px solid #888;border-radius:8px;background:#eee;color:#222;z-index:50;cursor:pointer;';
+                  x.addEventListener('click', function (e) { e.stopPropagation(); closePanel(); });
+                  panel.insertBefore(x, panel.firstChild);
+                }
+
+                var busy = false;
+                function apply() {
+                  if (busy || !panel.classList.contains('open') || !wide()) return;
+                  busy = true;
+                  try {
+                    var w = Math.min(W.innerWidth, Math.max(340, Math.round(W.innerWidth * 0.34)));
+                    var left = W.innerWidth - w;
+                    if (panel.style.getPropertyValue('width') !== w + 'px') {
+                      panel.style.setProperty('width', w + 'px', 'important');
+                      panel.style.setProperty('left', left + 'px', 'important');
+                      panel.style.setProperty('max-width', w + 'px', 'important');
+                    }
+                    if (gear) {                                       // gear stays visible, left of the panel -> tap it to close
+                      var gl = (left - gear.offsetWidth - 8) + 'px';
+                      if (gear.style.getPropertyValue('left') !== gl) gear.style.setProperty('left', gl, 'important');
+                    }
+                  } catch (e) {}
+                  busy = false;
+                }
+                new MutationObserver(function () { setTimeout(apply, 0); }).observe(panel, { attributes: true, attributeFilter: ['class', 'style'] });
+                W.addEventListener('resize', function () { setTimeout(apply, 50); });
+                document.addEventListener('click', function () { setTimeout(apply, 40); setTimeout(apply, 120); }, true);
+                apply();
+              } catch (e) { try { console.error('td-tablet', e); } catch (_) {} }
+            });
+          })();
+          EOF
+
           cat > prep-old.mjs <<'EOF'
           import fs from 'fs';
           import path from 'path';
@@ -446,37 +650,149 @@ jobs:
           const require = createRequire(path.resolve('package.json'));
           const esbuild = require('esbuild');
 
-          // load the CSS fixer (same file the browser uses)
+          const REPORT = [];
+          const log = (...a) => { const s = a.join(' '); console.log(s); REPORT.push(s); };
+
+          // ---- CSS fixer (same file the browser uses) ----
           const cssCode = fs.readFileSync('dist-old/td-cssfix.js', 'utf8');
           const mod = { exports: {} };
           new Function('module', 'exports', cssCode).call({}, mod, mod.exports);
           const fixCss = mod.exports;
 
-          // 1) every .css file and .js file of the build
+          // ---- "inset:" written inside JS strings / style="" attributes (el.style.cssText = 'inset:0') -> top/right/bottom/left ----
+          function splitWs(s) {
+            const out = []; let d = 0, cur = '';
+            for (const c of s.trim()) {
+              if (c === '(') d++; else if (c === ')') d--;
+              if (/\s/.test(c) && d === 0) { if (cur) { out.push(cur); cur = ''; } } else cur += c;
+            }
+            if (cur) out.push(cur);
+            return out;
+          }
+          const INSET_RE = /(^|[\s;{"'`(,])inset\s*:\s*([^;"'`}<>$\\]*?)(\s*!important)?(?=\s*(?:;|["'`}\\]|$))/g;
+          function fixInset(text) {
+            return text.replace(INSET_RE, (m, pre, val, imp) => {
+              const p = splitWs(val);
+              if (!p.length || p.length > 4) return m;
+              const t = p[0], r = p.length > 1 ? p[1] : t, b = p.length > 2 ? p[2] : t, l = p.length > 3 ? p[3] : r;
+              const i = imp || '';
+              return pre + 'top:' + t + i + ';right:' + r + i + ';bottom:' + b + i + ';left:' + l + i;
+            });
+          }
+
+          const SKIP = ['td-polyfills.js', 'td-shim.js', 'td-cssfix.js', 'td-cssfix-run.js', 'td-diag.js', 'td-tablet.js'];
+
+          // ---- small safe source fixes (applied only if the exact text is found in the bundled app) ----
+          const SOURCE_PATCHES = [
+            // app.js: "alarmBase64Source" is used but never defined -> ReferenceError at start, the audio-source switch never got its listener
+            [/:\s*alarmBase64Source\s*;/, ': (typeof alarmBase64Source !== "undefined" ? alarmBase64Source : window.globalAlarmAudio.src);', 'alarmBase64Source was undefined (ReferenceError)']
+          ];
+
+
+          // ---- find a file of the repo by name (used when a module import cannot be resolved) ----
+          function findInRepo(base) {
+            const bad = new Set(['node_modules', 'dist-old', 'legacy-build', 'legacy-output', '.git', '.github']);
+            let found = null;
+            (function walk(dir) {
+              if (found) return;
+              let list = [];
+              try { list = fs.readdirSync(dir); } catch (e) { return; }
+              for (const n of list) {
+                if (found) return;
+                if (bad.has(n)) continue;
+                const p = path.join(dir, n);
+                let st; try { st = fs.statSync(p); } catch (e) { continue; }
+                if (st.isDirectory()) walk(p); else if (n === base) { found = p; return; }
+              }
+            })('.');
+            return found;
+          }
+
+          // ---- bundle one script (resolves import/export) into a classic script that Chromium 53 can run ----
+          function bundleFile(p) {
+            for (let attempt = 0; attempt < 8; attempt++) {
+              try {
+                esbuild.buildSync({ entryPoints: [p], bundle: true, format: 'iife', target: 'chrome53', outfile: p + '.tmp', logLevel: 'silent', charset: 'utf8' });
+                let code = fs.readFileSync(p + '.tmp', 'utf8');
+                fs.unlinkSync(p + '.tmp');
+                for (const [re, to, what] of SOURCE_PATCHES) {
+                  if (re.test(code)) { code = code.replace(re, to); log('source patch applied:', what); }
+                }
+                fs.writeFileSync(p, fixInset(code));
+                return true;
+              } catch (e) {
+                const msgs = (e.errors || []).map((x) => x.text || String(x));
+                let fixed = false;
+                for (const t of msgs) {
+                  const m = /Could not resolve "([^"]+)"/.exec(t);
+                  if (m && m[1].startsWith('.')) {
+                    const found = findInRepo(path.basename(m[1]));
+                    if (found) {
+                      const dest = path.resolve(path.dirname(p), m[1]);
+                      fs.mkdirSync(path.dirname(dest), { recursive: true });
+                      if (!fs.existsSync(dest)) { fs.copyFileSync(found, dest); log('copied missing module', found, '->', dest); fixed = true; }
+                    }
+                  }
+                }
+                if (!fixed) { log('BUNDLE FAILED for', p, ':', (msgs.join(' | ') || e.message).slice(0, 400)); return false; }
+              }
+            }
+            return false;
+          }
+
+          // ---- 1) index.html: external scripts (type=module main.js etc.) must be bundled, not just renamed ----
+          const f = 'dist-old/index.html';
+          let html = fs.readFileSync(f, 'utf8');
+          html = fixInset(html);
+
+          const entries = new Set();
+          const srcRe = /<script\b([^>]*?)\bsrc\s*=\s*["']([^"']+)["']([^>]*)>\s*<\/script>/gi;
+          let mm;
+          while ((mm = srcRe.exec(html))) {
+            const src = mm[2];
+            if (/^(https?:)?\/\//i.test(src) || /^td-/.test(path.basename(src))) continue;
+            const p = path.join('dist-old', src.split('?')[0].split('#')[0]);
+            if (SKIP.includes(path.basename(p))) continue;
+            if (!fs.existsSync(p)) {
+              // main.js missing from the repo copy -> rebuild the usual entry from app.js
+              const appJs = findInRepo('app.js');
+              if (appJs && /main\.js$/i.test(p)) {
+                fs.mkdirSync(path.dirname(p), { recursive: true });
+                fs.copyFileSync(appJs, path.join(path.dirname(p), 'app.js'));
+                fs.writeFileSync(p, "import { bootstrapApp } from './app.js';\nbootstrapApp();\n");
+                log('WARNING:', p, 'was missing -> created entry that calls bootstrapApp() from', appJs);
+              } else { log('WARNING: script not found:', p); continue; }
+            }
+            entries.add(path.resolve(p));
+          }
+          for (const p of entries) {
+            const ok = bundleFile(p);
+            log(ok ? 'bundled for old engine:' : 'NOT bundled:', p);
+          }
+
+          // ---- 2) every .css / other .js file of the build ----
           (function walk(dir) {
             for (const n of fs.readdirSync(dir)) {
               const p = path.join(dir, n);
               if (fs.statSync(p).isDirectory()) walk(p);
-              else if (p.endsWith('.css')) fs.writeFileSync(p, fixCss(fs.readFileSync(p, 'utf8')));
-              else if (p.endsWith('.js') && !['td-polyfills.js', 'td-shim.js', 'td-cssfix.js', 'td-cssfix-run.js'].includes(n)) {
+              else if (p.endsWith('.css')) fs.writeFileSync(p, fixCss(fixInset(fs.readFileSync(p, 'utf8'))));
+              else if (p.endsWith('.js') && !SKIP.includes(n) && !entries.has(path.resolve(p))) {
                 try {
-                  const r = esbuild.transformSync(fs.readFileSync(p, 'utf8'), { target: 'chrome53', loader: 'js' });
+                  const r = esbuild.transformSync(fixInset(fs.readFileSync(p, 'utf8')), { target: 'chrome53', loader: 'js' });
                   fs.writeFileSync(p, r.code);
                 } catch (e) {
-                  console.warn('external js NOT converted:', p, String(e.message).split('\n')[0]);
+                  log('external js NOT converted:', p, String(e.message).split('\n')[0]);
                 }
               }
             }
           })('dist-old');
 
-          // 2) index.html
-          const f = 'dist-old/index.html';
-          let html = fs.readFileSync(f, 'utf8');
+          // ---- 3) index.html: styles, inline scripts, helper scripts ----
           let ok = 0, bad = 0;
           html = html.replace(/<style\b([^>]*)>([\s\S]*?)<\/style>/gi, (m, a, css) => '<style' + a + '>' + fixCss(css) + '</style>');
           html = html.replace(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi, (m, attrs, code) => {
             if (/\bsrc\s*=/.test(attrs)) {
-              return '<script defer' + attrs.replace(/\s+type=["']module["']/i, '') + '></script>';
+              return '<script defer' + attrs.replace(/\s+type=["']module["']/i, '').replace(/\sdefer\b/i, '') + '></script>';
             }
             if (!code.trim()) return m;
             if (/\btype\s*=\s*["'](?!module|text\/javascript)/i.test(attrs)) return m;
@@ -486,16 +802,30 @@ jobs:
               return '<script' + attrs.replace(/\s+type=["']module["']/i, '') + '>' + r.code.replace(/<\/script/gi, '<\\/script') + '</script>';
             } catch (e) {
               bad++;
-              console.warn('inline script NOT converted:', String(e.message).split('\n')[0]);
+              log('inline script NOT converted (left as it is, same as before):', code.trim().split('\n').slice(0, 2).join(' ').slice(0, 90), '=>', String(e.message).split('\n').slice(1, 2).join(' '));
               return m;
             }
           });
           html = html.replace(/<link[^>]*rel=["']modulepreload["'][^>]*>/gi, '');
           html = html.replace(/\scrossorigin(=(["'])[^"']*\2)?/gi, '');     // crossorigin breaks file:// loading
-          html = html.replace(/<head([^>]*)>/i, '<head$1><script src="./td-polyfills.js"></script><script src="./td-shim.js"></script><script src="./td-cssfix.js"></script><script src="./td-cssfix-run.js"></script>');
+          html = html.replace(/<head([^>]*)>/i, '<head$1><script src="./td-polyfills.js"></script><script src="./td-shim.js"></script><script src="./td-cssfix.js"></script><script src="./td-cssfix-run.js"></script><script src="./td-diag.js"></script>');
+          // tablet helper runs LAST (deferred scripts run in document order, so after main.js)
+          const endIdx = html.toLowerCase().lastIndexOf('</html>');
+          const tag = '<script defer src="./td-tablet.js"></script>';
+          html = endIdx >= 0 ? html.slice(0, endIdx) + tag + html.slice(endIdx) : html + tag;
           fs.writeFileSync(f, html);
-          console.log('inline scripts converted: ' + ok + ', failed: ' + bad);
-          if (bad > 0) console.log('WARNING: some inline scripts could not be converted (see messages above)');
+
+          log('inline scripts converted: ' + ok + ', failed: ' + bad);
+          if (bad > 0) log('WARNING: some inline scripts could not be converted (see messages above)');
+
+          // ---- 4) sanity check: no classic script may still contain import/export ----
+          const MOD_RE = /^[ \t]*(import\s+(?:[\w$]+\s*(?:,|from\b)|\{|\*\s*as\b|["'])|export\s+(?:default\b|function\b|const\b|let\b|var\b|class\b|\{|\*))/m;
+          let modLeft = 0;
+          for (const p of entries) {
+            if (MOD_RE.test(fs.readFileSync(p, 'utf8'))) { modLeft++; log('WARNING: module syntax still present in', p); }
+          }
+          log(modLeft === 0 ? 'CHECK OK: no module syntax left in loaded scripts' : 'CHECK FAILED: ' + modLeft + ' script(s) still use import/export');
+          fs.writeFileSync('build-report.txt', REPORT.join('\n') + '\n');
           EOF
           node prep-old.mjs
 
@@ -602,11 +932,17 @@ jobs:
 
           import android.app.Activity;
           import android.app.AlertDialog;
+          import android.content.Context;
           import android.content.DialogInterface;
           import android.content.Intent;
+          import android.graphics.Color;
           import android.os.Bundle;
           import android.os.Environment;
+          import android.os.PowerManager;
           import android.util.Base64;
+          import android.view.WindowManager;
+          import android.widget.ScrollView;
+          import android.widget.TextView;
           import android.widget.Toast;
 
           import org.json.JSONObject;
@@ -618,6 +954,8 @@ jobs:
           import java.io.File;
           import java.io.FileInputStream;
           import java.io.FileOutputStream;
+          import java.io.PrintWriter;
+          import java.io.StringWriter;
           import java.util.ArrayList;
           import java.util.Collections;
           import java.util.Comparator;
@@ -627,20 +965,62 @@ jobs:
 
           public class MainActivity extends Activity {
               private XWalkView web;
+              private PowerManager.WakeLock wake;
 
               @Override
               protected void onCreate(Bundle state) {
                   super.onCreate(state);
-                  XWalkPreferences.setValue(XWalkPreferences.ALLOW_UNIVERSAL_ACCESS_FROM_FILE, true);
-                  web = new XWalkView(this, this);
-                  web.addJavascriptInterface(new Bridge(), "TdBridge");
-                  setContentView(web);
-                  web.load("file:///android_asset/www/index.html", null);
+                  // wall-clock tablet: keep the screen on and the CPU awake so alarms ring on time
+                  try { getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON); } catch (Throwable t) { }
+                  try {
+                      PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
+                      wake = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "ClockLegacy:alarm");
+                      wake.setReferenceCounted(false);
+                      wake.acquire();
+                  } catch (Throwable t) { }
+
+                  try {
+                      XWalkPreferences.setValue(XWalkPreferences.ALLOW_UNIVERSAL_ACCESS_FROM_FILE, true);
+                      try { XWalkPreferences.setValue(XWalkPreferences.REMOTE_DEBUGGING, true); } catch (Throwable t) { }
+                      web = new XWalkView(this, this);
+                      // alarm melody must start without a finger touch (no user gesture) -> allow it (reflection: works on every Crosswalk 23 build)
+                      try {
+                          Object st = web.getClass().getMethod("getSettings").invoke(web);
+                          st.getClass().getMethod("setMediaPlaybackRequiresUserGesture", boolean.class).invoke(st, false);
+                      } catch (Throwable t) { }
+                      web.addJavascriptInterface(new Bridge(), "TdBridge");
+                      setContentView(web);
+                      web.load("file:///android_asset/www/index.html", null);
+                  } catch (Throwable t) {
+                      showFatal(t);
+                  }
               }
 
-              @Override protected void onPause() { super.onPause(); if (web != null) { web.pauseTimers(); web.onHide(); } }
+              /** Instead of a silent crash / white screen: print the real reason on the screen (readable on the tablet). */
+              private void showFatal(Throwable t) {
+                  StringWriter sw = new StringWriter();
+                  t.printStackTrace(new PrintWriter(sw));
+                  TextView tv = new TextView(this);
+                  tv.setText("Clock could not start the browser engine (Crosswalk).\n\n"
+                          + "Device: " + android.os.Build.MANUFACTURER + " " + android.os.Build.MODEL
+                          + ", Android " + android.os.Build.VERSION.RELEASE + ", ABI " + android.os.Build.CPU_ABI + "\n\n"
+                          + sw.toString());
+                  tv.setTextColor(Color.WHITE);
+                  tv.setBackgroundColor(Color.parseColor("#7a0000"));
+                  tv.setTextSize(13);
+                  tv.setPadding(16, 16, 16, 16);
+                  ScrollView sv = new ScrollView(this);
+                  sv.addView(tv);
+                  setContentView(sv);
+              }
+
+              @Override protected void onPause() { super.onPause(); /* timers are NOT paused: an alarm must still ring if the app is in the background */ }
               @Override protected void onResume() { super.onResume(); if (web != null) { web.resumeTimers(); web.onShow(); } }
-              @Override protected void onDestroy() { super.onDestroy(); if (web != null) web.onDestroy(); }
+              @Override protected void onDestroy() {
+                  super.onDestroy();
+                  try { if (wake != null && wake.isHeld()) wake.release(); } catch (Throwable t) { }
+                  if (web != null) web.onDestroy();
+              }
               @Override protected void onNewIntent(Intent i) { super.onNewIntent(i); if (web != null) web.onNewIntent(i); }
               @Override protected void onActivityResult(int req, int res, Intent data) {
                   super.onActivityResult(req, res, data);
@@ -669,6 +1049,8 @@ jobs:
                       new File("/mnt/extsd"),
                       new File("/mnt/extsd/Download"),
                       new File("/storage/sdcard1"),
+                      new File("/storage/sdcard0/Download"),
+                      new File("/storage/emulated/0/Download"),
                       new File("/mnt/external_sd")
                   };
                   for (File d : dirs) {
@@ -766,3 +1148,11 @@ jobs:
         with:
           name: clock-android-4.0.4
           path: legacy-output/clock-android-4.0.4.apk
+
+      - name: Upload build report (what was bundled / converted)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: clock-android-4.0.4-build-report
+          path: build-report.txt
+          if-no-files-found: ignore
