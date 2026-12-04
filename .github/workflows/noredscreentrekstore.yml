@@ -1,0 +1,1119 @@
+name: Build APK - Android 4.0.4 Legacy Tablet
+
+# Old tablet (TrekStor SurfTab 7.0 ST70104-1, Android 4.0.4, API 15): the stock WebView of that Android cannot show this app
+# (no CSS grid, no CSS variables, old JavaScript). So this APK is a small native shell around the Crosswalk 23
+# browser engine (Chromium 53) + your web app, converted for that engine (grid -> flex, new JS syntax -> old, polyfills).
+# Same artifact name as before: clock-android-4.0.4
+#
+# v2 changes (everything that worked before is kept):
+#  1. The app's <script type="module" src="assets/main.js"> was only RENAMED to a normal script. main.js imports app.js
+#     (import/export) -> a normal script cannot do that, so ALL of app.js (week table, clock hands, alarms, settings) never ran on
+#     the old engine. Now main.js + app.js are BUNDLED into one old-style script (esbuild, chrome53).
+#  2. CSS min() / max() / clamp() (Chromium 79+) -> plain fallback values; "inset:" inside JS strings -> top/right/bottom/left.
+#  3. More polyfills: Element.scrollTo/scrollBy, toggleAttribute, matchAll ...
+#  4. Tablet fix for the settings panel (1/3 of the screen, visible gear button, close button).
+#  5. Native: screen stays on, CPU wake lock (alarms), melody can start without touch, real error text on screen if the
+#     engine cannot start (old Trekstore), remote debugging. The red diagnostic badge is removed.
+#  6. build-report.txt is uploaded as a second artifact (what was bundled / converted / what failed).
+
+on:
+  workflow_dispatch:
+  push:
+
+jobs:
+  legacy-apk:
+    runs-on: ubuntu-22.04
+
+    env:
+      ELECTRON_SKIP_BINARY_DOWNLOAD: 1
+      # PERMANENT signing identity of the legacy app (written here once, never changes -> updates install over the old app)
+      CLOCK_KS_B64: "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"
+      CLOCK_KS_PASS: clocklegacy2026
+      CLOCK_KS_ALIAS: clocklegacy
+      CLOCK_CERT_SHA256: ba04bffaa48ff91fe874cb47f4dc18267385f32080146b35a54a3294981d478a
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Setup Gradle 8.4
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.4
+
+      - name: Download Crosswalk 23 AAR from GitHub Mirror
+        run: |
+          mkdir -p /tmp/xwalk-libs
+          URL="https://github.com/nviswanathan/xwalk_core_library/raw/master/xwalk_core_library-23.53.589.4.aar"
+          echo "Downloading Crosswalk 23.53.589.4 from GitHub mirror..."
+          curl -f -L --retry 3 --retry-delay 5 -o /tmp/xwalk-libs/xwalk_core_library-23.53.589.4.aar "$URL"
+          ls -lh /tmp/xwalk-libs/xwalk_core_library-23.53.589.4.aar
+
+      - name: Build web app for the old browser engine (Chromium 53)
+        run: |
+          npm install --include=dev --legacy-peer-deps
+          test -f node_modules/esbuild/package.json || npm install --no-save --legacy-peer-deps esbuild
+
+          rm -rf dist-old
+          mkdir -p dist-old
+
+          # Detect where the web app source lives (www/, public/, dist/, or root)
+          if [ -f "www/index.html" ]; then
+            SRC_DIR="www"
+          elif [ -f "public/index.html" ]; then
+            SRC_DIR="public"
+          elif [ -f "dist/index.html" ]; then
+            SRC_DIR="dist"
+          elif [ -f "index.html" ]; then
+            SRC_DIR="."
+          else
+            HTML_FOUND=$(find . -maxdepth 3 -name "index.html" -not -path "*/node_modules/*" -not -path "*/legacy-build/*" | head -n 1)
+            if [ -z "$HTML_FOUND" ]; then
+              echo "ERROR: Could not find index.html anywhere in repository!"
+              find . -maxdepth 3 -not -path '*/.*'
+              exit 1
+            fi
+            SRC_DIR=$(dirname "$HTML_FOUND")
+          fi
+          echo "Using web app directory: $SRC_DIR"
+
+          if [ -f "vite.config.js" ] || [ -f "vite.config.ts" ] || [ -f "vite.config.mjs" ]; then
+            npx vite build --outDir dist-old --base ./
+          else
+            if [ "$SRC_DIR" = "." ]; then
+              tar --exclude=./dist-old --exclude=./node_modules --exclude=./.git --exclude=./.github --exclude=./legacy-build --exclude=./legacy-output -cf - . | tar -xf - -C dist-old
+            else
+              cp -r "$SRC_DIR"/. dist-old/
+            fi
+            rm -rf dist-old/node_modules dist-old/.git dist-old/.github dist-old/legacy-build dist-old/legacy-output dist-old/dist-old
+          fi
+
+          test -f dist-old/index.html || (echo "dist-old/index.html not found" && exit 1)
+
+          cat > dist-old/td-polyfills.js <<'EOF'
+          (function () {
+            var S = String.prototype, A = Array.prototype, O = Object, W = window;
+            function def(o, n, f) { if (!o[n]) { try { Object.defineProperty(o, n, { value: f, writable: true, configurable: true }); } catch (e) { o[n] = f; } } }
+            def(S, 'padStart', function (n, s) { s = s === undefined ? ' ' : String(s); var t = String(this); n = n >> 0; if (t.length >= n || !s) return t; var k = n - t.length, r = ''; while (r.length < k) r += s; return r.slice(0, k) + t; });
+            def(S, 'padEnd', function (n, s) { s = s === undefined ? ' ' : String(s); var t = String(this); n = n >> 0; if (t.length >= n || !s) return t; var k = n - t.length, r = ''; while (r.length < k) r += s; return t + r.slice(0, k); });
+            def(S, 'replaceAll', function (a, b) { return typeof a === 'string' ? this.split(a).join(b) : this.replace(a, b); });
+            def(S, 'trimStart', function () { return this.replace(/^\s+/, ''); });
+            def(S, 'trimEnd', function () { return this.replace(/\s+$/, ''); });
+            def(S, 'at', function (i) { i = Math.trunc(i) || 0; if (i < 0) i += this.length; return this.charAt(i); });
+            def(A, 'at', function (i) { i = Math.trunc(i) || 0; if (i < 0) i += this.length; return this[i]; });
+            def(O, 'entries', function (o) { return Object.keys(o).map(function (k) { return [k, o[k]]; }); });
+            def(O, 'values', function (o) { return Object.keys(o).map(function (k) { return o[k]; }); });
+            def(O, 'fromEntries', function (it) { var r = {}; Array.from(it).forEach(function (e) { r[e[0]] = e[1]; }); return r; });
+            def(O, 'hasOwn', function (o, k) { return Object.prototype.hasOwnProperty.call(o, k); });
+            def(A, 'flat', function (d) { d = d === undefined ? 1 : d; var self = this; return d < 1 ? A.slice.call(self) : A.reduce.call(self, function (a, v) { return a.concat(Array.isArray(v) ? A.flat.call(v, d - 1) : v); }, []); });
+            def(A, 'flatMap', function (f, t) { return A.flat.call(A.map.call(this, f, t), 1); });
+            def(A, 'findLast', function (f, t) { for (var i = this.length - 1; i >= 0; i--) if (f.call(t, this[i], i, this)) return this[i]; });
+            def(A, 'findLastIndex', function (f, t) { for (var i = this.length - 1; i >= 0; i--) if (f.call(t, this[i], i, this)) return i; return -1; });
+            if (W.Promise) {
+              def(Promise.prototype, 'finally', function (f) { var P = this.constructor; return this.then(function (v) { return P.resolve(f()).then(function () { return v; }); }, function (e) { return P.resolve(f()).then(function () { throw e; }); }); });
+              def(Promise, 'allSettled', function (a) { return Promise.all(Array.from(a).map(function (p) { return Promise.resolve(p).then(function (v) { return { status: 'fulfilled', value: v }; }, function (e) { return { status: 'rejected', reason: e }; }); })); });
+            }
+            def(W, 'globalThis', W);
+            def(W, 'queueMicrotask', function (f) { Promise.resolve().then(f); });
+            def(W, 'structuredClone', function (v) { return JSON.parse(JSON.stringify(v)); });
+            def(W, 'requestIdleCallback', function (f) { return setTimeout(function () { f({ didTimeout: false, timeRemaining: function () { return 10; } }); }, 1); });
+            def(W, 'cancelIdleCallback', function (id) { clearTimeout(id); });
+
+            /* Blob.text() / arrayBuffer() (needed by file import) */
+            if (W.Blob) {
+              def(Blob.prototype, 'text', function () { var b = this; return new Promise(function (res, rej) { var r = new FileReader(); r.onload = function () { res(r.result); }; r.onerror = function () { rej(r.error); }; r.readAsText(b); }); });
+              def(Blob.prototype, 'arrayBuffer', function () { var b = this; return new Promise(function (res, rej) { var r = new FileReader(); r.onload = function () { res(r.result); }; r.onerror = function () { rej(r.error); }; r.readAsArrayBuffer(b); }); });
+            }
+
+            /* DOM helpers missing in Chromium 53 */
+            function toNode(x) { return (x && x.nodeType) ? x : document.createTextNode(String(x)); }
+            function frag(list) { var f = document.createDocumentFragment(); for (var i = 0; i < list.length; i++) f.appendChild(toNode(list[i])); return f; }
+            [Element.prototype, Document.prototype, DocumentFragment.prototype].forEach(function (p) {
+              def(p, 'append', function () { this.appendChild(frag(arguments)); });
+              def(p, 'prepend', function () { this.insertBefore(frag(arguments), this.firstChild); });
+              def(p, 'replaceChildren', function () { while (this.firstChild) this.removeChild(this.firstChild); this.appendChild(frag(arguments)); });
+            });
+            [Element.prototype, CharacterData.prototype].forEach(function (p) {
+              def(p, 'before', function () { if (this.parentNode) this.parentNode.insertBefore(frag(arguments), this); });
+              def(p, 'after', function () { if (this.parentNode) this.parentNode.insertBefore(frag(arguments), this.nextSibling); });
+              def(p, 'replaceWith', function () { if (this.parentNode) this.parentNode.replaceChild(frag(arguments), this); });
+            });
+
+            /* ResizeObserver: simple polling version */
+            if (!W.ResizeObserver) {
+              W.ResizeObserver = function (cb) {
+                var self = this; self.cb = cb; self.items = []; self.t = 0;
+                self._tick = function () {
+                  var ch = [];
+                  self.items.forEach(function (it) {
+                    var w = it.el.offsetWidth, h = it.el.offsetHeight;
+                    if (w !== it.w || h !== it.h) { it.w = w; it.h = h; ch.push({ target: it.el, contentRect: { width: w, height: h, top: 0, left: 0, right: w, bottom: h } }); }
+                  });
+                  if (ch.length) { try { self.cb(ch, self); } catch (e) { console.error(e); } }
+                };
+              };
+              ResizeObserver.prototype.observe = function (el) { this.items.push({ el: el, w: -1, h: -1 }); if (!this.t) this.t = setInterval(this._tick, 400); };
+              ResizeObserver.prototype.unobserve = function (el) { this.items = this.items.filter(function (i) { return i.el !== el; }); };
+              ResizeObserver.prototype.disconnect = function () { this.items = []; clearInterval(this.t); this.t = 0; };
+            }
+
+            /* visualViewport stub */
+            if (!W.visualViewport) {
+              var vv = { scale: 1, offsetLeft: 0, offsetTop: 0, pageLeft: 0, pageTop: 0,
+                addEventListener: function (t, f) { W.addEventListener(t, f); }, removeEventListener: function (t, f) { W.removeEventListener(t, f); } };
+              Object.defineProperty(vv, 'width', { get: function () { return W.innerWidth; } });
+              Object.defineProperty(vv, 'height', { get: function () { return W.innerHeight; } });
+              W.visualViewport = vv;
+            }
+
+            /* RegExp: lookbehind does not exist in Chromium 53 -> drop it instead of crashing */
+            var NR = W.RegExp;
+            try { new NR('(?<!a)b'); } catch (e) {
+              var RE = function (p, f) {
+                try { return new NR(p, f); } catch (err) {
+                  var src = (p instanceof NR) ? p.source : String(p);
+                  if (/\(\?<[=!]/.test(src)) return new NR(src.replace(/\(\?<[=!](?:[^()\\]|\\.)*\)/g, ''), f !== undefined ? f : (p instanceof NR ? p.flags : undefined));
+                  throw err;
+                }
+              };
+              RE.prototype = NR.prototype;
+              W.RegExp = RE;
+            }
+
+            /* Pointer events from touch + mouse */
+            if (!W.PointerEvent) {
+              var MAP = { pointerdown: ['touchstart', 'mousedown'], pointermove: ['touchmove', 'mousemove'], pointerup: ['touchend', 'mouseup'], pointercancel: ['touchcancel'] };
+              var oAdd = EventTarget.prototype.addEventListener, oRem = EventTarget.prototype.removeEventListener, lastTouch = 0, reg = [];
+              var mk = function (e, type) {
+                var t = e.changedTouches ? e.changedTouches[0] : e;
+                if (!t) return null;
+                var touch = !!e.changedTouches;
+                return { type: type, pointerId: touch ? (t.identifier + 2) : 1, pointerType: touch ? 'touch' : 'mouse', isPrimary: true,
+                  clientX: t.clientX, clientY: t.clientY, pageX: t.pageX, pageY: t.pageY, screenX: t.screenX, screenY: t.screenY,
+                  buttons: touch ? (type === 'pointerup' || type === 'pointercancel' ? 0 : 1) : e.buttons, button: touch ? 0 : e.button,
+                  target: e.target, currentTarget: e.currentTarget, timeStamp: e.timeStamp, pressure: 0.5, width: 1, height: 1,
+                  shiftKey: e.shiftKey, ctrlKey: e.ctrlKey, altKey: e.altKey, metaKey: e.metaKey, cancelable: e.cancelable, bubbles: e.bubbles,
+                  preventDefault: function () { e.preventDefault(); }, stopPropagation: function () { e.stopPropagation(); }, stopImmediatePropagation: function () { e.stopImmediatePropagation(); } };
+              };
+              EventTarget.prototype.addEventListener = function (type, fn, opt) {
+                var nat = MAP[type];
+                if (!nat || !fn) return oAdd.call(this, type, fn, opt);
+                var self = this;
+                nat.forEach(function (nt) {
+                  var w = function (e) {
+                    if (nt.indexOf('touch') === 0) lastTouch = Date.now(); else if (Date.now() - lastTouch < 800) return;
+                    var pe = mk(e, type); if (!pe) return;
+                    if (typeof fn === 'function') fn.call(self, pe); else if (fn.handleEvent) fn.handleEvent(pe);
+                  };
+                  reg.push({ el: self, type: type, fn: fn, nt: nt, w: w, cap: (opt === true || (opt && opt.capture)) });
+                  oAdd.call(self, nt, w, opt);
+                });
+              };
+              EventTarget.prototype.removeEventListener = function (type, fn, opt) {
+                if (!MAP[type]) return oRem.call(this, type, fn, opt);
+                var self = this;
+                reg = reg.filter(function (r) { if (r.el === self && r.type === type && r.fn === fn) { oRem.call(self, r.nt, r.w, opt); return false; } return true; });
+              };
+              ['setPointerCapture', 'releasePointerCapture'].forEach(function (n) { def(Element.prototype, n, function () {}); });
+              def(Element.prototype, 'hasPointerCapture', function () { return false; });
+            }
+
+            /* ===== added: scroll helpers with options object (Chromium 61+), toggleAttribute, getAttributeNames ===== */
+            (function () {
+              function setPos(el, a, b) {
+                if (a && typeof a === 'object') { if (a.left != null) el.scrollLeft = a.left; if (a.top != null) el.scrollTop = a.top; }
+                else if (a !== undefined) { el.scrollLeft = +a || 0; el.scrollTop = +b || 0; }
+              }
+              function byPos(el, a, b) {
+                if (a && typeof a === 'object') { el.scrollLeft += a.left || 0; el.scrollTop += a.top || 0; }
+                else { el.scrollLeft += +a || 0; el.scrollTop += +b || 0; }
+              }
+              def(Element.prototype, 'scrollTo', function (a, b) { setPos(this, a, b); });
+              def(Element.prototype, 'scroll', function (a, b) { setPos(this, a, b); });
+              def(Element.prototype, 'scrollBy', function (a, b) { byPos(this, a, b); });
+              ['scrollTo', 'scroll'].forEach(function (n) {
+                var orig = W[n];
+                if (typeof orig !== 'function') return;
+                W[n] = function (a, b) {
+                  if (a && typeof a === 'object') return orig.call(W, a.left != null ? a.left : (W.pageXOffset || 0), a.top != null ? a.top : (W.pageYOffset || 0));
+                  return orig.call(W, a, b);
+                };
+              });
+              var origBy = W.scrollBy;
+              if (typeof origBy === 'function') W.scrollBy = function (a, b) {
+                if (a && typeof a === 'object') return origBy.call(W, a.left || 0, a.top || 0);
+                return origBy.call(W, a, b);
+              };
+              def(Element.prototype, 'toggleAttribute', function (n, force) {
+                var has = this.hasAttribute(n), want = force === undefined ? !has : !!force;
+                if (want && !has) this.setAttribute(n, ''); else if (!want && has) this.removeAttribute(n);
+                return want;
+              });
+              def(Element.prototype, 'getAttributeNames', function () {
+                var r = [], a = this.attributes, i; for (i = 0; i < a.length; i++) r.push(a[i].name); return r;
+              });
+              def(O, 'getOwnPropertyDescriptors', function (obj) {
+                var r = {}; Object.getOwnPropertyNames(obj).forEach(function (k) { r[k] = Object.getOwnPropertyDescriptor(obj, k); }); return r;
+              });
+              def(S, 'matchAll', function (re) {
+                var s = String(this), g = new RegExp(re.source || re, (re.flags || '').replace('g', '') + 'g'), out = [], m;
+                while ((m = g.exec(s))) { out.push(m); if (m[0] === '') g.lastIndex++; }
+                return out[Symbol.iterator] ? out[Symbol.iterator]() : out;
+              });
+            })();
+          })();
+          EOF
+
+          cat > dist-old/td-shim.js <<'EOF'
+          (function () {
+            if (!window.TdBridge) return;
+            var pend = null;
+            window.__tdPicked = function (o) {
+              var p = pend; pend = null;
+              if (!p) return;
+              if (!o) p.rej(new Error('cancelled')); else p.res({ files: [{ name: o.name, data: o.data }] });
+            };
+            window.Capacitor = {
+              isNativePlatform: function () { return true; },
+              getPlatform: function () { return 'android'; },
+              Plugins: {
+                Filesystem: {
+                  requestPermissions: function () { return Promise.resolve({ publicStorage: 'granted' }); },
+                  checkPermissions: function () { return Promise.resolve({ publicStorage: 'granted' }); },
+                  writeFile: function (o) {
+                    return new Promise(function (res, rej) {
+                      var r = String(window.TdBridge.saveFile(String(o.path), String(o.data)));
+                      if (r.indexOf('ok:') === 0) res({ uri: r.slice(3) }); else rej(new Error(r.slice(4)));
+                    });
+                  }
+                },
+                Share: { share: function () { return Promise.reject(new Error('Share is not available')); } },
+                FilePicker: {
+                  pickFiles: function () { return new Promise(function (res, rej) { pend = { res: res, rej: rej }; window.TdBridge.pickJson(); }); }
+                }
+              }
+            };
+          })();
+          EOF
+
+          cat > dist-old/td-cssfix.js <<'EOF'
+          /* td-cssfix: makes modern CSS usable in Chromium 53 (Crosswalk 23).
+             display:grid -> flex-wrap layout, inset -> top/right/bottom/left, gap in flex rows/columns -> child margins.
+             Runs at build time (node) and at run time (for <style> created by scripts). */
+          (function (root) {
+            function splitTop(s, sep) {
+              var out = [], d = 0, q = '', cur = '', i, c;
+              for (i = 0; i < s.length; i++) {
+                c = s.charAt(i);
+                if (q) { cur += c; if (c === '\\') { cur += s.charAt(++i); } else if (c === q) q = ''; continue; }
+                if (c === '"' || c === "'") { q = c; cur += c; continue; }
+                if (c === '(') d++; else if (c === ')') d--;
+                if (c === sep && d === 0) { out.push(cur); cur = ''; } else cur += c;
+              }
+              out.push(cur);
+              return out;
+            }
+            function splitWs(s) {
+              var out = [], d = 0, cur = '', i, c;
+              s = s.replace(/^\s+|\s+$/g, '');
+              for (i = 0; i < s.length; i++) {
+                c = s.charAt(i);
+                if (c === '(') d++; else if (c === ')') d--;
+                if (/\s/.test(c) && d === 0) { if (cur) { out.push(cur); cur = ''; } } else cur += c;
+              }
+              if (cur) out.push(cur);
+              return out;
+            }
+            function trim(s) { return s.replace(/^\s+|\s+$/g, ''); }
+
+            function expandTracks(val) {
+              var toks = splitWs(val), out = [], i, m, inner, n, j, sub;
+              for (i = 0; i < toks.length; i++) {
+                m = /^repeat\(\s*(\d+)\s*,([\s\S]*)\)$/i.exec(toks[i]);
+                if (m) {
+                  n = parseInt(m[1], 10); sub = splitWs(m[2]);
+                  for (j = 0; j < n; j++) out = out.concat(sub);
+                } else if (/^repeat\(/i.test(toks[i])) return null;      // auto-fit / auto-fill
+                else out.push(toks[i]);
+              }
+              return out;
+            }
+            function trackKind(t) {
+              var m;
+              if (/^([\d.]*)fr$/i.test(t)) { m = /^([\d.]*)fr$/i.exec(t); return { k: 'fr', w: m[1] === '' ? 1 : parseFloat(m[1]) }; }
+              if (/^minmax\(/i.test(t) && /,\s*([\d.]*)fr\s*\)$/i.test(t)) { m = /,\s*([\d.]*)fr\s*\)$/i.exec(t); return { k: 'fr', w: m[1] === '' ? 1 : parseFloat(m[1]) }; }
+              if (/^(auto|max-content|min-content)$/i.test(t)) return { k: 'auto' };
+              return { k: 'len', v: t };
+            }
+            function expandInset(v) {
+              var p = splitWs(v), t, r, b, l;
+              if (!p.length || p.length > 4) return null;
+              t = p[0]; r = p.length > 1 ? p[1] : t; b = p.length > 2 ? p[2] : t; l = p.length > 3 ? p[3] : r;
+              return 'top:' + t + ';right:' + r + ';bottom:' + b + ';left:' + l;
+            }
+            function selList(sel, suffix) {
+              return splitTop(sel, ',').map(function (s) { return trim(s) + suffix; }).join(',');
+            }
+
+
+            /* ---- min() / max() / clamp() are unknown to Chromium 53: write a plain fallback declaration before them ---- */
+            function matchParen(s, i) {          // i = index of '('
+              var d = 0, q = '', c, j;
+              for (j = i; j < s.length; j++) {
+                c = s.charAt(j);
+                if (q) { if (c === '\\') j++; else if (c === q) q = ''; continue; }
+                if (c === '"' || c === "'") { q = c; continue; }
+                if (c === '(') d++; else if (c === ')') { d--; if (d === 0) return j; }
+              }
+              return -1;
+            }
+            function isFixedLen(v) { return /^-?[\d.]+(px|pt|pc|cm|mm|in|rem|em|ch|ex)$/i.test(v) || v === '0'; }
+            function pickMM(name, args) {
+              var i;
+              if (name === 'clamp') return args.length === 3 ? args[1] : args[0];
+              for (i = 0; i < args.length; i++) if (isFixedLen(args[i])) return args[i];
+              return args[0];
+            }
+            function resolveMM(s, st) {
+              var re = /(^|[^a-zA-Z0-9_-])(min|max|clamp)\(/i, m, res = '', rest = s, start, open, close, args, k;
+              while ((m = re.exec(rest))) {
+                start = m.index + m[1].length; open = start + m[2].length; close = matchParen(rest, open);
+                if (close < 0) break;
+                args = splitTop(rest.slice(open + 1, close), ',');
+                for (k = 0; k < args.length; k++) args[k] = resolveMM(trim(args[k]), st);
+                res += rest.slice(0, start) + pickMM(m[2].toLowerCase(), args);
+                rest = rest.slice(close + 1); st.changed = true;
+              }
+              return res + rest;
+            }
+            function mmDecls(prop, val) {
+              var imp = /\s*!important\s*$/i.test(val) ? ' !important' : '';
+              var body = trim(val.replace(/\s*!important\s*$/i, '')), st = { changed: false }, m, a, fx, rel, outv;
+              if ((prop === 'width' || prop === 'height') && (m = /^(min|max)\(/i.exec(body)) && matchParen(body, m[1].length) === body.length - 1) {
+                a = splitTop(body.slice(m[1].length + 1, -1), ',').map(function (x) { return resolveMM(trim(x), { changed: false }); });
+                if (a.length === 2 && isFixedLen(a[0]) !== isFixedLen(a[1])) {
+                  fx = isFixedLen(a[0]) ? a[0] : a[1]; rel = isFixedLen(a[0]) ? a[1] : a[0];
+                  return [prop + ':' + rel + imp, (m[1].toLowerCase() === 'min' ? 'max-' : 'min-') + prop + ':' + fx + imp];
+                }
+              }
+              outv = resolveMM(body, st);
+              return st.changed ? [prop + ':' + outv + imp] : null;
+            }
+
+            function fixRule(sel, body) {
+              var decls = splitTop(body, ';'), map = {}, order = [], i, kv, p, v, extra = [], out = [], imp;
+              for (i = 0; i < decls.length; i++) {
+                kv = decls[i]; p = kv.indexOf(':');
+                if (p < 0) { if (trim(kv)) order.push({ raw: kv }); continue; }
+                order.push({ p: trim(kv.slice(0, p)).toLowerCase(), v: trim(kv.slice(p + 1)), orig: kv });
+              }
+              for (i = 0; i < order.length; i++) if (order[i].p) map[order[i].p] = order[i].v;
+
+              var disp = map['display'] ? map['display'].replace(/\s*!important/i, '').toLowerCase() : '';
+              var isGrid = disp === 'grid' || disp === 'inline-grid';
+              var isFlex = disp === 'flex' || disp === 'inline-flex';
+              var cols = map['grid-template-columns'], rows = map['grid-template-rows'];
+              var gap = map['gap'] || map['grid-gap'], cgap = map['column-gap'] || map['grid-column-gap'], rgap = map['row-gap'] || map['grid-row-gap'];
+              var gx = null, gy = null, gp;
+              if (gap) { gp = splitWs(gap.replace(/\s*!important/i, '')); gy = gp[0]; gx = gp.length > 1 ? gp[1] : gp[0]; }
+              if (cgap) gx = cgap.replace(/\s*!important/i, '');
+              if (rgap) gy = rgap.replace(/\s*!important/i, '');
+
+              for (i = 0; i < order.length; i++) {
+                var d = order[i];
+                if (d.raw !== undefined) { out.push(d.raw); continue; }
+                if (d.p && /(^|[^a-zA-Z0-9_-])(min|max|clamp)\(/i.test(d.v)) { var mmf = mmDecls(d.p, d.v); if (mmf) for (var mi = 0; mi < mmf.length; mi++) out.push(mmf[mi]); }
+                if (d.p === 'display' && isGrid) { out.push('display:' + (disp === 'inline-grid' ? 'inline-flex' : 'flex') + ';flex-wrap:wrap;align-content:flex-start'); continue; }
+                if (d.p === 'inset') { var ex = expandInset(d.v.replace(/\s*!important/i, '')); out.push(d.orig); if (ex) out.push(ex.replace(/;/g, (/!important/i.test(d.v) ? ' !important;' : ';')) + (/!important/i.test(d.v) ? ' !important' : '')); continue; }
+                out.push(d.orig);
+              }
+
+              if (isGrid || cols || rows) {
+                var vars = '';
+                if (gx !== null) vars += '--td-gap:' + gx + ';';
+                if (gy !== null) vars += '--td-gapy:' + gy + ';';
+                if (vars) out.push(vars.replace(/;$/, ''));
+                var G = 'var(--td-gap,0px)', GY = 'var(--td-gapy,var(--td-gap,0px))';
+                var colsT = cols ? expandTracks(cols.replace(/\s*!important/i, '')) : null;
+                var rowsT = rows ? expandTracks(rows.replace(/\s*!important/i, '')) : null;
+                var m = 'box-sizing:border-box;min-width:0;margin:calc(' + GY + '/2) calc(' + G + '/2)';
+                if (colsT && colsT.length) {
+                  var kinds = colsT.map(trackKind), n = kinds.length, allFr = true, sumFr = 0, fixed = [], k;
+                  for (k = 0; k < n; k++) { if (kinds[k].k !== 'fr') allFr = false; else sumFr += kinds[k].w; if (kinds[k].k === 'len') fixed.push(kinds[k].v); else if (kinds[k].k === 'auto') fixed.push('2.2em'); }
+                  var equal = allFr; for (k = 1; k < n && equal; k++) if (kinds[k].w !== kinds[0].w) equal = false;
+                  if (n === 1) extra.push(selList(sel, '>*') + '{' + m + ';width:calc(100% - ' + G + ')}');
+                  else if (equal) {
+                    var h = '';
+                    if (rowsT && rowsT.length > 1) { var rk = rowsT.map(trackKind), rEq = true, q; for (q = 0; q < rk.length; q++) if (rk[q].k !== 'fr' || rk[q].w !== rk[0].w) rEq = false; if (rEq) h = ';height:calc(100%/' + rk.length + ' - ' + GY + ')'; }
+                    extra.push(selList(sel, '>*') + '{' + m + ';width:calc(100%/' + n + ' - ' + G + ')' + h + '}');
+                  } else if (n === 2 && kinds[0].k === 'fr' && kinds[1].k === 'auto') {      // label + control
+                    extra.push(selList(sel, '>*') + '{' + m + '}');
+                    extra.push(selList(sel, '>:nth-child(2n+1)') + '{width:calc(55% - ' + G + ')}');
+                    extra.push(selList(sel, '>:nth-child(2n)') + '{width:calc(45% - ' + G + ')}');
+                  } else {
+                    extra.push(selList(sel, '>*') + '{' + m + '}');
+                    var fixedSum = fixed.length ? fixed.join(' - ') : '0px';
+                    for (k = 0; k < n; k++) {
+                      var wv = kinds[k].k === 'fr'
+                        ? 'calc((100% - ' + fixedSum + ' - ' + n + '*' + G + ')*' + (kinds[k].w / sumFr) + ')'
+                        : (kinds[k].k === 'auto' ? '2.2em' : kinds[k].v);
+                      if (kinds[k].k !== 'fr') wv = 'calc(' + wv + ')';
+                      extra.push(selList(sel, '>:nth-child(' + n + 'n+' + (k + 1) + ')') + '{width:' + wv + '}');
+                    }
+                  }
+                } else if (isGrid) {
+                  extra.push(selList(sel, '>*') + '{' + m + ';width:calc(100% - ' + G + ')}');
+                }
+              } else if (isFlex && (gx !== null || gy !== null) && !/wrap/i.test(map['flex-wrap'] || '')) {
+                var col = /column/i.test(map['flex-direction'] || '');
+                extra.push(selList(sel, '>*+*') + '{' + (col ? 'margin-top:' + (gy !== null ? gy : gx) : 'margin-left:' + (gx !== null ? gx : gy)) + '}');
+              }
+              return trim(sel) + '{' + out.join(';') + '}' + extra.join('');
+            }
+
+            function matchBrace(s, i) {          // i = index of '{'
+              var d = 0, q = '', c, j;
+              for (j = i; j < s.length; j++) {
+                c = s.charAt(j);
+                if (q) { if (c === '\\') j++; else if (c === q) q = ''; continue; }
+                if (c === '"' || c === "'") { q = c; continue; }
+                if (c === '{') d++; else if (c === '}') { d--; if (d === 0) return j; }
+              }
+              return -1;
+            }
+            function tdFixCss(css) {
+              var out = '', i = 0, b, e, prelude, body, semi;
+              css = String(css).replace(/\/\*[\s\S]*?\*\//g, '');
+              while (i < css.length) {
+                b = css.indexOf('{', i);
+                if (b < 0) { out += css.slice(i); break; }
+                e = matchBrace(css, b);
+                if (e < 0) { out += css.slice(i); break; }
+                prelude = css.slice(i, b); body = css.slice(b + 1, e);
+                semi = prelude.lastIndexOf(';');
+                if (semi >= 0) { out += prelude.slice(0, semi + 1); prelude = prelude.slice(semi + 1); }
+                var pt = trim(prelude.replace(/\/\*[\s\S]*?\*\//g, ''));
+                if (/^@(media|supports|layer|container|document)\b/i.test(pt)) out += prelude + '{' + tdFixCss(body) + '}';
+                else if (pt.charAt(0) === '@') out += prelude + '{' + body + '}';
+                else out += fixRule(pt, body.replace(/\/\*[\s\S]*?\*\//g, ''));
+                i = e + 1;
+              }
+              return out;
+            }
+            if (typeof module !== 'undefined' && module.exports) module.exports = tdFixCss; else root.tdFixCss = tdFixCss;
+          })(this);
+          EOF
+
+          cat > dist-old/td-cssfix-run.js <<'EOF'
+          (function () {
+            if (!window.tdFixCss || !window.MutationObserver) return;
+            function fix(el) {
+              var t = el.textContent;
+              if (!t || el.__tdLast === t) return;
+              if (!/grid|inset|gap|min\(|max\(|clamp\(/.test(t)) { el.__tdLast = t; return; }
+              var o;
+              try { o = window.tdFixCss(t); } catch (e) { el.__tdLast = t; return; }
+              el.__tdLast = o;
+              if (o !== t) el.textContent = o;
+            }
+            function scan(root) {
+              if (!root) return;
+              if (root.nodeName === 'STYLE') { fix(root); return; }
+              if (root.querySelectorAll) { var l = root.querySelectorAll('style'); for (var i = 0; i < l.length; i++) fix(l[i]); }
+            }
+            new MutationObserver(function (ms) {
+              for (var i = 0; i < ms.length; i++) {
+                var m = ms[i], t = m.target;
+                if (m.type === 'characterData') { var p = t.parentNode; if (p && p.nodeName === 'STYLE') fix(p); }
+                else if (t.nodeName === 'STYLE') fix(t);
+                for (var j = 0; j < m.addedNodes.length; j++) scan(m.addedNodes[j]);
+              }
+            }).observe(document.documentElement, { childList: true, subtree: true, characterData: true });
+            document.addEventListener('DOMContentLoaded', function () { scan(document); });
+          })();
+          EOF
+
+          cat > dist-old/td-tablet.js <<'EOF'
+          /* td-tablet: the app's "Android" code path is written for phones (settings panel = 92% of the screen and it covers the gear button).
+             On tablets (wide screens) this keeps the panel at about one third of the screen, keeps the gear button visible next to it,
+             adds a close button, and makes sure the panel can always be closed. Does nothing on phones. */
+          (function () {
+            var W = window;
+            function wide() { return Math.max(W.innerWidth, W.innerHeight) >= 900; }
+            function ready(fn) { if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', fn); else fn(); }
+            ready(function () {
+              try {
+                var panel = document.getElementById('panel'), gear = document.querySelector('.gear-btn');
+                if (!panel) return;
+
+                function closePanel() {
+                  panel.classList.remove('open');
+                  panel.setAttribute('aria-hidden', 'true');
+                  var mw = document.getElementById('master-widget'); if (mw) mw.classList.remove('panel-push-active');
+                }
+
+                // close button (always inside the panel, top right)
+                var x = document.getElementById('td-panel-close');
+                if (!x) {
+                  x = document.createElement('button');
+                  x.id = 'td-panel-close';
+                  x.type = 'button';
+                  x.textContent = '\u2715';
+                  x.setAttribute('aria-label', 'Close settings');
+                  x.style.cssText = 'position:absolute;top:6px;right:10px;width:40px;height:40px;font-size:22px;line-height:36px;padding:0;border:1px solid #888;border-radius:8px;background:#eee;color:#222;z-index:50;cursor:pointer;';
+                  x.addEventListener('click', function (e) { e.stopPropagation(); closePanel(); });
+                  panel.insertBefore(x, panel.firstChild);
+                }
+
+                var busy = false;
+                function apply() {
+                  if (busy || !panel.classList.contains('open') || !wide()) return;
+                  busy = true;
+                  try {
+                    var w = Math.min(W.innerWidth, Math.max(340, Math.round(W.innerWidth * 0.34)));
+                    var left = W.innerWidth - w;
+                    if (panel.style.getPropertyValue('width') !== w + 'px') {
+                      panel.style.setProperty('width', w + 'px', 'important');
+                      panel.style.setProperty('left', left + 'px', 'important');
+                      panel.style.setProperty('max-width', w + 'px', 'important');
+                    }
+                    if (gear) {                                       // gear stays visible, left of the panel -> tap it to close
+                      var gl = (left - gear.offsetWidth - 8) + 'px';
+                      if (gear.style.getPropertyValue('left') !== gl) gear.style.setProperty('left', gl, 'important');
+                    }
+                  } catch (e) {}
+                  busy = false;
+                }
+                new MutationObserver(function () { setTimeout(apply, 0); }).observe(panel, { attributes: true, attributeFilter: ['class', 'style'] });
+                W.addEventListener('resize', function () { setTimeout(apply, 50); });
+                document.addEventListener('click', function () { setTimeout(apply, 40); setTimeout(apply, 120); }, true);
+                apply();
+              } catch (e) { try { console.error('td-tablet', e); } catch (_) {} }
+            });
+          })();
+          EOF
+
+          cat > prep-old.mjs <<'EOF'
+          import fs from 'fs';
+          import path from 'path';
+          import { createRequire } from 'module';
+          const require = createRequire(path.resolve('package.json'));
+          const esbuild = require('esbuild');
+
+          const REPORT = [];
+          const log = (...a) => { const s = a.join(' '); console.log(s); REPORT.push(s); };
+
+          // ---- CSS fixer (same file the browser uses) ----
+          const cssCode = fs.readFileSync('dist-old/td-cssfix.js', 'utf8');
+          const mod = { exports: {} };
+          new Function('module', 'exports', cssCode).call({}, mod, mod.exports);
+          const fixCss = mod.exports;
+
+          // ---- "inset:" written inside JS strings / style="" attributes (el.style.cssText = 'inset:0') -> top/right/bottom/left ----
+          function splitWs(s) {
+            const out = []; let d = 0, cur = '';
+            for (const c of s.trim()) {
+              if (c === '(') d++; else if (c === ')') d--;
+              if (/\s/.test(c) && d === 0) { if (cur) { out.push(cur); cur = ''; } } else cur += c;
+            }
+            if (cur) out.push(cur);
+            return out;
+          }
+          const INSET_RE = /(^|[\s;{"'`(,])inset\s*:\s*([^;"'`}<>$\\]*?)(\s*!important)?(?=\s*(?:;|["'`}\\]|$))/g;
+          function fixInset(text) {
+            return text.replace(INSET_RE, (m, pre, val, imp) => {
+              const p = splitWs(val);
+              if (!p.length || p.length > 4) return m;
+              const t = p[0], r = p.length > 1 ? p[1] : t, b = p.length > 2 ? p[2] : t, l = p.length > 3 ? p[3] : r;
+              const i = imp || '';
+              return pre + 'top:' + t + i + ';right:' + r + i + ';bottom:' + b + i + ';left:' + l + i;
+            });
+          }
+
+          const SKIP = ['td-polyfills.js', 'td-shim.js', 'td-cssfix.js', 'td-cssfix-run.js', 'td-tablet.js'];
+
+          // ---- small safe source fixes (applied only if the exact text is found in the bundled app) ----
+          const SOURCE_PATCHES = [
+            // app.js: "alarmBase64Source" is used but never defined -> ReferenceError at start, the audio-source switch never got its listener
+            [/:\s*alarmBase64Source\s*;/, ': (typeof alarmBase64Source !== "undefined" ? alarmBase64Source : window.globalAlarmAudio.src);', 'alarmBase64Source was undefined (ReferenceError)']
+          ];
+
+
+          // ---- find a file of the repo by name (used when a module import cannot be resolved) ----
+          function findInRepo(base) {
+            const bad = new Set(['node_modules', 'dist-old', 'legacy-build', 'legacy-output', '.git', '.github']);
+            let found = null;
+            (function walk(dir) {
+              if (found) return;
+              let list = [];
+              try { list = fs.readdirSync(dir); } catch (e) { return; }
+              for (const n of list) {
+                if (found) return;
+                if (bad.has(n)) continue;
+                const p = path.join(dir, n);
+                let st; try { st = fs.statSync(p); } catch (e) { continue; }
+                if (st.isDirectory()) walk(p); else if (n === base) { found = p; return; }
+              }
+            })('.');
+            return found;
+          }
+
+          // ---- bundle one script (resolves import/export) into a classic script that Chromium 53 can run ----
+          function bundleFile(p) {
+            for (let attempt = 0; attempt < 8; attempt++) {
+              try {
+                esbuild.buildSync({ entryPoints: [p], bundle: true, format: 'iife', target: 'chrome53', outfile: p + '.tmp', logLevel: 'silent', charset: 'utf8' });
+                let code = fs.readFileSync(p + '.tmp', 'utf8');
+                fs.unlinkSync(p + '.tmp');
+                for (const [re, to, what] of SOURCE_PATCHES) {
+                  if (re.test(code)) { code = code.replace(re, to); log('source patch applied:', what); }
+                }
+                fs.writeFileSync(p, fixInset(code));
+                return true;
+              } catch (e) {
+                const msgs = (e.errors || []).map((x) => x.text || String(x));
+                let fixed = false;
+                for (const t of msgs) {
+                  const m = /Could not resolve "([^"]+)"/.exec(t);
+                  if (m && m[1].startsWith('.')) {
+                    const found = findInRepo(path.basename(m[1]));
+                    if (found) {
+                      const dest = path.resolve(path.dirname(p), m[1]);
+                      fs.mkdirSync(path.dirname(dest), { recursive: true });
+                      if (!fs.existsSync(dest)) { fs.copyFileSync(found, dest); log('copied missing module', found, '->', dest); fixed = true; }
+                    }
+                  }
+                }
+                if (!fixed) { log('BUNDLE FAILED for', p, ':', (msgs.join(' | ') || e.message).slice(0, 400)); return false; }
+              }
+            }
+            return false;
+          }
+
+          // ---- 1) index.html: external scripts (type=module main.js etc.) must be bundled, not just renamed ----
+          const f = 'dist-old/index.html';
+          let html = fs.readFileSync(f, 'utf8');
+          html = fixInset(html);
+
+          const entries = new Set();
+          const srcRe = /<script\b([^>]*?)\bsrc\s*=\s*["']([^"']+)["']([^>]*)>\s*<\/script>/gi;
+          let mm;
+          while ((mm = srcRe.exec(html))) {
+            const src = mm[2];
+            if (/^(https?:)?\/\//i.test(src) || /^td-/.test(path.basename(src))) continue;
+            const p = path.join('dist-old', src.split('?')[0].split('#')[0]);
+            if (SKIP.includes(path.basename(p))) continue;
+            if (!fs.existsSync(p)) {
+              // main.js missing from the repo copy -> rebuild the usual entry from app.js
+              const appJs = findInRepo('app.js');
+              if (appJs && /main\.js$/i.test(p)) {
+                fs.mkdirSync(path.dirname(p), { recursive: true });
+                fs.copyFileSync(appJs, path.join(path.dirname(p), 'app.js'));
+                fs.writeFileSync(p, "import { bootstrapApp } from './app.js';\nbootstrapApp();\n");
+                log('WARNING:', p, 'was missing -> created entry that calls bootstrapApp() from', appJs);
+              } else { log('WARNING: script not found:', p); continue; }
+            }
+            entries.add(path.resolve(p));
+          }
+          for (const p of entries) {
+            const ok = bundleFile(p);
+            log(ok ? 'bundled for old engine:' : 'NOT bundled:', p);
+          }
+
+          // ---- 2) every .css / other .js file of the build ----
+          (function walk(dir) {
+            for (const n of fs.readdirSync(dir)) {
+              const p = path.join(dir, n);
+              if (fs.statSync(p).isDirectory()) walk(p);
+              else if (p.endsWith('.css')) fs.writeFileSync(p, fixCss(fixInset(fs.readFileSync(p, 'utf8'))));
+              else if (p.endsWith('.js') && !SKIP.includes(n) && !entries.has(path.resolve(p))) {
+                try {
+                  const r = esbuild.transformSync(fixInset(fs.readFileSync(p, 'utf8')), { target: 'chrome53', loader: 'js' });
+                  fs.writeFileSync(p, r.code);
+                } catch (e) {
+                  log('external js NOT converted:', p, String(e.message).split('\n')[0]);
+                }
+              }
+            }
+          })('dist-old');
+
+          // ---- 3) index.html: styles, inline scripts, helper scripts ----
+          let ok = 0, bad = 0;
+          html = html.replace(/<style\b([^>]*)>([\s\S]*?)<\/style>/gi, (m, a, css) => '<style' + a + '>' + fixCss(css) + '</style>');
+          html = html.replace(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi, (m, attrs, code) => {
+            if (/\bsrc\s*=/.test(attrs)) {
+              return '<script defer' + attrs.replace(/\s+type=["']module["']/i, '').replace(/\sdefer\b/i, '') + '></script>';
+            }
+            if (!code.trim()) return m;
+            if (/\btype\s*=\s*["'](?!module|text\/javascript)/i.test(attrs)) return m;
+            try {
+              const r = esbuild.transformSync(code, { target: 'chrome53', loader: 'js' });
+              ok++;
+              return '<script' + attrs.replace(/\s+type=["']module["']/i, '') + '>' + r.code.replace(/<\/script/gi, '<\\/script') + '</script>';
+            } catch (e) {
+              bad++;
+              log('inline script NOT converted (left as it is, same as before):', code.trim().split('\n').slice(0, 2).join(' ').slice(0, 90), '=>', String(e.message).split('\n').slice(1, 2).join(' '));
+              return m;
+            }
+          });
+          html = html.replace(/<link[^>]*rel=["']modulepreload["'][^>]*>/gi, '');
+          html = html.replace(/\scrossorigin(=(["'])[^"']*\2)?/gi, '');     // crossorigin breaks file:// loading
+          html = html.replace(/<head([^>]*)>/i, '<head$1><script src="./td-polyfills.js"></script><script src="./td-shim.js"></script><script src="./td-cssfix.js"></script><script src="./td-cssfix-run.js"></script>');
+          // tablet helper runs LAST (deferred scripts run in document order, so after main.js)
+          const endIdx = html.toLowerCase().lastIndexOf('</html>');
+          const tag = '<script defer src="./td-tablet.js"></script>';
+          html = endIdx >= 0 ? html.slice(0, endIdx) + tag + html.slice(endIdx) : html + tag;
+          fs.writeFileSync(f, html);
+
+          log('inline scripts converted: ' + ok + ', failed: ' + bad);
+          if (bad > 0) log('WARNING: some inline scripts could not be converted (see messages above)');
+
+          // ---- 4) sanity check: no classic script may still contain import/export ----
+          const MOD_RE = /^[ \t]*(import\s+(?:[\w$]+\s*(?:,|from\b)|\{|\*\s*as\b|["'])|export\s+(?:default\b|function\b|const\b|let\b|var\b|class\b|\{|\*))/m;
+          let modLeft = 0;
+          for (const p of entries) {
+            if (MOD_RE.test(fs.readFileSync(p, 'utf8'))) { modLeft++; log('WARNING: module syntax still present in', p); }
+          }
+          log(modLeft === 0 ? 'CHECK OK: no module syntax left in loaded scripts' : 'CHECK FAILED: ' + modLeft + ' script(s) still use import/export');
+          fs.writeFileSync('build-report.txt', REPORT.join('\n') + '\n');
+          EOF
+          node prep-old.mjs
+
+      - name: Install Android SDK parts
+        run: |
+          export ANDROID_HOME=${ANDROID_HOME:-/usr/local/lib/android/sdk}
+          echo "ANDROID_HOME=$ANDROID_HOME" >> $GITHUB_ENV
+          yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses > /dev/null 2>&1 || true
+          $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "platforms;android-34" "build-tools;34.0.0" > /dev/null 2>&1 || true
+
+      - name: Create native shell project (Android 4.0, Crosswalk)
+        run: |
+          VC=$(( $(date +%s) / 60 ))
+          echo "$VC" > /tmp/vc.txt
+          rm -rf legacy-build legacy-output
+          mkdir -p legacy-build/app/src/main/java/com/gchgch/clock/legacy legacy-build/app/src/main/assets/www legacy-build/app/libs legacy-output
+          cp -r dist-old/. legacy-build/app/src/main/assets/www/
+          cp /tmp/xwalk-libs/xwalk_core_library-23.53.589.4.aar legacy-build/app/libs/
+
+          cat > legacy-build/settings.gradle <<'EOF'
+          pluginManagement {
+            repositories { google(); mavenCentral(); gradlePluginPortal() }
+          }
+          dependencyResolutionManagement {
+            repositoriesMode.set(RepositoriesMode.PREFER_SETTINGS)
+            repositories {
+              google()
+              mavenCentral()
+              flatDir { dirs 'app/libs' }
+            }
+          }
+          rootProject.name = 'ClockLegacy'
+          include ':app'
+          EOF
+
+          cat > legacy-build/build.gradle <<'EOF'
+          plugins { id 'com.android.application' version '8.1.4' apply false }
+          EOF
+
+          cat > legacy-build/gradle.properties <<'EOF'
+          org.gradle.jvmargs=-Xmx3g
+          android.useAndroidX=false
+          EOF
+
+          cat > legacy-build/app/build.gradle <<'EOF'
+          plugins { id 'com.android.application' }
+          def vc = (project.findProperty('VC') ?: '1') as int
+          android {
+            namespace 'com.gchgch.clock.legacy'
+            compileSdk 34
+            defaultConfig {
+              applicationId 'com.gchgch.clock.legacy'
+              minSdk 15
+              targetSdk 22
+              versionCode vc
+              versionName "1.0." + vc + "-xwalk"
+              ndk { abiFilters 'armeabi-v7a', 'x86' }
+            }
+            compileOptions {
+              sourceCompatibility JavaVersion.VERSION_1_8
+              targetCompatibility JavaVersion.VERSION_1_8
+            }
+            lint { abortOnError false; checkReleaseBuilds false }
+          }
+          dependencies {
+            implementation(name: 'xwalk_core_library-23.53.589.4', ext: 'aar')
+          }
+          EOF
+
+          cat > legacy-build/app/src/main/AndroidManifest.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android"
+              xmlns:tools="http://schemas.android.com/tools">
+            <uses-sdk tools:overrideLibrary="org.xwalk.core" />
+            <uses-permission android:name="android.permission.INTERNET" />
+            <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+            <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+            <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" />
+            <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" />
+            <uses-permission android:name="android.permission.WAKE_LOCK" />
+            <application
+                android:label="Clock"
+                android:hardwareAccelerated="true"
+                android:largeHeap="true"
+                android:allowBackup="true">
+              <activity
+                  android:name=".MainActivity"
+                  android:exported="true"
+                  android:label="Clock"
+                  android:theme="@android:style/Theme.NoTitleBar.Fullscreen"
+                  android:configChanges="orientation|screenSize|keyboardHidden|keyboard|navigation|smallestScreenSize|screenLayout|uiMode"
+                  android:windowSoftInputMode="adjustResize">
+                <intent-filter>
+                  <action android:name="android.intent.action.MAIN" />
+                  <category android:name="android.intent.category.LAUNCHER" />
+                </intent-filter>
+              </activity>
+            </application>
+          </manifest>
+          EOF
+
+          cat > legacy-build/app/src/main/java/com/gchgch/clock/legacy/MainActivity.java <<'EOF'
+          package com.gchgch.clock.legacy;
+
+          import android.app.Activity;
+          import android.app.AlertDialog;
+          import android.content.Context;
+          import android.content.DialogInterface;
+          import android.content.Intent;
+          import android.graphics.Color;
+          import android.os.Bundle;
+          import android.os.Environment;
+          import android.os.PowerManager;
+          import android.util.Base64;
+          import android.view.WindowManager;
+          import android.widget.ScrollView;
+          import android.widget.TextView;
+          import android.widget.Toast;
+
+          import org.json.JSONObject;
+          import org.xwalk.core.JavascriptInterface;
+          import org.xwalk.core.XWalkPreferences;
+          import org.xwalk.core.XWalkView;
+
+          import java.io.ByteArrayOutputStream;
+          import java.io.File;
+          import java.io.FileInputStream;
+          import java.io.FileOutputStream;
+          import java.io.PrintWriter;
+          import java.io.StringWriter;
+          import java.util.ArrayList;
+          import java.util.Collections;
+          import java.util.Comparator;
+          import java.util.HashSet;
+          import java.util.List;
+          import java.util.Set;
+
+          public class MainActivity extends Activity {
+              private XWalkView web;
+              private PowerManager.WakeLock wake;
+
+              @Override
+              protected void onCreate(Bundle state) {
+                  super.onCreate(state);
+                  // wall-clock tablet: keep the screen on and the CPU awake so alarms ring on time
+                  try { getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON); } catch (Throwable t) { }
+                  try {
+                      PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
+                      wake = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "ClockLegacy:alarm");
+                      wake.setReferenceCounted(false);
+                      wake.acquire();
+                  } catch (Throwable t) { }
+
+                  try {
+                      XWalkPreferences.setValue(XWalkPreferences.ALLOW_UNIVERSAL_ACCESS_FROM_FILE, true);
+                      try { XWalkPreferences.setValue(XWalkPreferences.REMOTE_DEBUGGING, true); } catch (Throwable t) { }
+                      web = new XWalkView(this, this);
+                      // alarm melody must start without a finger touch (no user gesture) -> allow it (reflection: works on every Crosswalk 23 build)
+                      try {
+                          Object st = web.getClass().getMethod("getSettings").invoke(web);
+                          st.getClass().getMethod("setMediaPlaybackRequiresUserGesture", boolean.class).invoke(st, false);
+                      } catch (Throwable t) { }
+                      web.addJavascriptInterface(new Bridge(), "TdBridge");
+                      setContentView(web);
+                      web.load("file:///android_asset/www/index.html", null);
+                  } catch (Throwable t) {
+                      showFatal(t);
+                  }
+              }
+
+              /** Instead of a silent crash / white screen: print the real reason on the screen (readable on the tablet). */
+              private void showFatal(Throwable t) {
+                  StringWriter sw = new StringWriter();
+                  t.printStackTrace(new PrintWriter(sw));
+                  TextView tv = new TextView(this);
+                  tv.setText("Clock could not start the browser engine (Crosswalk).\n\n"
+                          + "Device: " + android.os.Build.MANUFACTURER + " " + android.os.Build.MODEL
+                          + ", Android " + android.os.Build.VERSION.RELEASE + ", ABI " + android.os.Build.CPU_ABI + "\n\n"
+                          + sw.toString());
+                  tv.setTextColor(Color.WHITE);
+                  tv.setBackgroundColor(Color.parseColor("#7a0000"));
+                  tv.setTextSize(13);
+                  tv.setPadding(16, 16, 16, 16);
+                  ScrollView sv = new ScrollView(this);
+                  sv.addView(tv);
+                  setContentView(sv);
+              }
+
+              @Override protected void onPause() { super.onPause(); /* timers are NOT paused: an alarm must still ring if the app is in the background */ }
+              @Override protected void onResume() { super.onResume(); if (web != null) { web.resumeTimers(); web.onShow(); } }
+              @Override protected void onDestroy() {
+                  super.onDestroy();
+                  try { if (wake != null && wake.isHeld()) wake.release(); } catch (Throwable t) { }
+                  if (web != null) web.onDestroy();
+              }
+              @Override protected void onNewIntent(Intent i) { super.onNewIntent(i); if (web != null) web.onNewIntent(i); }
+              @Override protected void onActivityResult(int req, int res, Intent data) {
+                  super.onActivityResult(req, res, data);
+                  if (web != null) web.onActivityResult(req, res, data);
+              }
+
+              private File downloadDir() {
+                  File d = new File(Environment.getExternalStorageDirectory(), "Download");
+                  if (!d.exists()) d.mkdirs();
+                  return d;
+              }
+
+              private void deliver(JSONObject o) {
+                  final String js = "window.__tdPicked(" + (o == null ? "null" : o.toString()) + ");";
+                  runOnUiThread(new Runnable() { public void run() { web.evaluateJavascript(js, null); } });
+              }
+
+              private void showPicker() {
+                  List<File> files = new ArrayList<File>();
+                  Set<String> seen = new HashSet<String>();
+                  File[] dirs = new File[] {
+                      downloadDir(),
+                      Environment.getExternalStorageDirectory(),
+                      new File("/mnt/sdcard/Download"),
+                      new File("/mnt/sdcard"),
+                      new File("/mnt/extsd"),
+                      new File("/mnt/extsd/Download"),
+                      new File("/storage/sdcard1"),
+                      new File("/storage/sdcard0/Download"),
+                      new File("/storage/emulated/0/Download"),
+                      new File("/mnt/external_sd")
+                  };
+                  for (File d : dirs) {
+                      File[] list = d.listFiles();
+                      if (list == null) continue;
+                      for (File f : list) {
+                          if (f.isFile() && f.getName().toLowerCase().endsWith(".json") && seen.add(f.getAbsolutePath())) files.add(f);
+                      }
+                  }
+                  Collections.sort(files, new Comparator<File>() {
+                      public int compare(File a, File b) { return a.lastModified() < b.lastModified() ? 1 : (a.lastModified() > b.lastModified() ? -1 : 0); }
+                  });
+                  if (files.isEmpty()) {
+                      Toast.makeText(this, "No .json files found in Download", Toast.LENGTH_LONG).show();
+                      deliver(null);
+                      return;
+                  }
+                  final List<File> shown = files.size() > 40 ? new ArrayList<File>(files.subList(0, 40)) : files;
+                  String[] names = new String[shown.size()];
+                  for (int i = 0; i < names.length; i++) names[i] = shown.get(i).getName();
+                  new AlertDialog.Builder(this)
+                      .setTitle("Choose file to import")
+                      .setItems(names, new DialogInterface.OnClickListener() {
+                          public void onClick(DialogInterface dlg, int which) {
+                              try {
+                                  File f = shown.get(which);
+                                  FileInputStream in = new FileInputStream(f);
+                                  ByteArrayOutputStream out = new ByteArrayOutputStream();
+                                  byte[] buf = new byte[8192];
+                                  int n;
+                                  while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+                                  in.close();
+                                  JSONObject o = new JSONObject();
+                                  o.put("name", f.getName());
+                                  o.put("data", Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP));
+                                  deliver(o);
+                              } catch (Exception e) {
+                                  Toast.makeText(MainActivity.this, "Cannot read file: " + e.getMessage(), Toast.LENGTH_LONG).show();
+                                  deliver(null);
+                              }
+                          }
+                      })
+                      .setOnCancelListener(new DialogInterface.OnCancelListener() {
+                          public void onCancel(DialogInterface dlg) { deliver(null); }
+                      })
+                      .show();
+              }
+
+              public class Bridge {
+                  @JavascriptInterface
+                  public String saveFile(String path, String data) {
+                      try {
+                          String name = path.replace('\\', '/');
+                          name = name.substring(name.lastIndexOf('/') + 1);
+                          if (name.length() == 0) return "err:empty file name";
+                          File f = new File(downloadDir(), name);
+                          FileOutputStream out = new FileOutputStream(f);
+                          out.write(data.getBytes("UTF-8"));
+                          out.close();
+                          return "ok:" + f.getAbsolutePath();
+                      } catch (Throwable t) {
+                          return "err:" + t.getMessage();
+                      }
+                  }
+
+                  @JavascriptInterface
+                  public void pickJson() {
+                      runOnUiThread(new Runnable() { public void run() { showPicker(); } });
+                  }
+              }
+          }
+          EOF
+
+      - name: Build & Sign Android 4.0.4 APK
+        run: |
+          echo "$CLOCK_KS_B64" | base64 -d > /tmp/legacy.p12
+          keytool -list -keystore /tmp/legacy.p12 -storepass "$CLOCK_KS_PASS" -alias "$CLOCK_KS_ALIAS" > /dev/null || (echo "KEYSTORE IS BROKEN" && exit 1)
+
+          cd legacy-build
+          gradle --no-daemon assembleDebug -PVC="$(cat /tmp/vc.txt)"
+
+          APK=app/build/outputs/apk/debug/app-debug.apk
+          APKSIGNER="$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)"
+          "$APKSIGNER" sign --min-sdk-version 15 --ks /tmp/legacy.p12 --ks-key-alias "$CLOCK_KS_ALIAS" --ks-pass pass:"$CLOCK_KS_PASS" --key-pass pass:"$CLOCK_KS_PASS" --out ../legacy-output/clock-android-4.0.4.apk "$APK"
+          "$APKSIGNER" verify --min-sdk-version 15 --verbose --print-certs ../legacy-output/clock-android-4.0.4.apk | tee /tmp/verify.txt
+
+          GOT="$(grep -m1 'certificate SHA-256 digest' /tmp/verify.txt | sed 's/.*: //' | tr -d ' :' | tr 'A-F' 'a-f')"
+          echo "APK certificate SHA-256: $GOT"
+          [ "$GOT" = "$CLOCK_CERT_SHA256" ] || (echo "SIGNATURE DIFFERS FROM THE PERMANENT ONE - STOP" && exit 1)
+          rm -f /tmp/legacy.p12
+          ls -la ../legacy-output
+
+      - name: Upload Separate Legacy APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: clock-android-4.0.4
+          path: legacy-output/clock-android-4.0.4.apk
+
+      - name: Upload build report (what was bundled / converted)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: clock-android-4.0.4-build-report
+          path: build-report.txt
+          if-no-files-found: ignore
