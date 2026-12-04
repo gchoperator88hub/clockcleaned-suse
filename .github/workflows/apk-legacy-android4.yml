@@ -1,6 +1,6 @@
 name: Build APK - Android 4.0.4 Legacy Tablet
 
-# Old tablet (TrekStor SurfTab 7.0, Android 4.0.4, API 15): the stock WebView of that Android cannot show this app
+# Old tablet (TrekStor SurfTab 7.0 ST70104-1, Android 4.0.4, API 15): the stock WebView of that Android cannot show this app
 # (no CSS grid, no CSS variables, old JavaScript). So this APK is a small native shell around the Crosswalk 23
 # browser engine (Chromium 53) + your web app, converted for that engine (grid -> flex, new JS syntax -> old, polyfills).
 # Same artifact name as before: clock-android-4.0.4
@@ -41,15 +41,13 @@ jobs:
         with:
           gradle-version: 8.4
 
-      - name: Check Crosswalk download
+      - name: Download Crosswalk 23 AAR from GitHub Mirror
         run: |
-          URL=https://download.01.org/crosswalk/releases/crosswalk/maven2/org/xwalk/xwalk_core_library/23.53.589.4/xwalk_core_library-23.53.589.4.aar
-          CODE=$(curl -s -o /dev/null -w '%{http_code}' -L -I "$URL" || true)
-          echo "Crosswalk 23.53.589.4 download check: HTTP $CODE"
-          if [ "$CODE" != "200" ]; then
-            echo "CROSSWALK SERVER DOES NOT ANSWER (HTTP $CODE). The old-tablet browser engine cannot be downloaded right now."
-            exit 1
-          fi
+          mkdir -p /tmp/xwalk-libs
+          URL="https://github.com/nviswanathan/xwalk_core_library/raw/master/xwalk_core_library-23.53.589.4.aar"
+          echo "Downloading Crosswalk 23.53.589.4 from GitHub mirror..."
+          curl -f -L --retry 3 --retry-delay 5 -o /tmp/xwalk-libs/xwalk_core_library-23.53.589.4.aar "$URL"
+          ls -lh /tmp/xwalk-libs/xwalk_core_library-23.53.589.4.aar
 
       - name: Build web app for the old browser engine (Chromium 53)
         run: |
@@ -490,8 +488,9 @@ jobs:
           VC=$(( $(date +%s) / 60 ))
           echo "$VC" > /tmp/vc.txt
           rm -rf legacy-build legacy-output
-          mkdir -p legacy-build/app/src/main/java/com/gchgch/clock/legacy legacy-build/app/src/main/assets/www legacy-output
+          mkdir -p legacy-build/app/src/main/java/com/gchgch/clock/legacy legacy-build/app/src/main/assets/www legacy-build/app/libs legacy-output
           cp -r dist-old/. legacy-build/app/src/main/assets/www/
+          cp /tmp/xwalk-libs/xwalk_core_library-23.53.589.4.aar legacy-build/app/libs/
 
           cat > legacy-build/settings.gradle <<'EOF'
           pluginManagement {
@@ -502,7 +501,7 @@ jobs:
             repositories {
               google()
               mavenCentral()
-              maven { url 'https://download.01.org/crosswalk/releases/crosswalk/maven2' }
+              flatDir { dirs 'app/libs' }
             }
           }
           rootProject.name = 'ClockLegacy'
@@ -539,7 +538,7 @@ jobs:
             lint { abortOnError false; checkReleaseBuilds false }
           }
           dependencies {
-            implementation 'org.xwalk:xwalk_core_library:23.53.589.4'
+            implementation(name: 'xwalk_core_library-23.53.589.4', ext: 'aar')
           }
           EOF
 
