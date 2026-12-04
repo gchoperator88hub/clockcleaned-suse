@@ -548,7 +548,7 @@ jobs:
             compileSdk 34
             defaultConfig {
               applicationId 'com.gchgch.clock.legacy'
-              minSdk 14
+              minSdk 15
               targetSdk 22
               versionCode vc
               versionName "1.0." + vc + "-xwalk"
@@ -567,7 +567,9 @@ jobs:
 
           cat > legacy-build/app/src/main/AndroidManifest.xml <<'EOF'
           <?xml version="1.0" encoding="utf-8"?>
-          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android"
+              xmlns:tools="http://schemas.android.com/tools">
+            <uses-sdk tools:overrideLibrary="org.xwalk.core" />
             <uses-permission android:name="android.permission.INTERNET" />
             <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
             <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
@@ -750,8 +752,8 @@ jobs:
 
           APK=app/build/outputs/apk/debug/app-debug.apk
           APKSIGNER="$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)"
-          "$APKSIGNER" sign --min-sdk-version 14 --ks /tmp/legacy.p12 --ks-key-alias "$CLOCK_KS_ALIAS" --ks-pass pass:"$CLOCK_KS_PASS" --key-pass pass:"$CLOCK_KS_PASS" --out ../legacy-output/clock-android-4.0.4.apk "$APK"
-          "$APKSIGNER" verify --min-sdk-version 14 --verbose --print-certs ../legacy-output/clock-android-4.0.4.apk | tee /tmp/verify.txt
+          "$APKSIGNER" sign --min-sdk-version 15 --ks /tmp/legacy.p12 --ks-key-alias "$CLOCK_KS_ALIAS" --ks-pass pass:"$CLOCK_KS_PASS" --key-pass pass:"$CLOCK_KS_PASS" --out ../legacy-output/clock-android-4.0.4.apk "$APK"
+          "$APKSIGNER" verify --min-sdk-version 15 --verbose --print-certs ../legacy-output/clock-android-4.0.4.apk | tee /tmp/verify.txt
 
           GOT="$(grep -m1 'certificate SHA-256 digest' /tmp/verify.txt | sed 's/.*: //' | tr -d ' :' | tr 'A-F' 'a-f')"
           echo "APK certificate SHA-256: $GOT"
