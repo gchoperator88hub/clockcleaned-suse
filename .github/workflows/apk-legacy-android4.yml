@@ -51,9 +51,9 @@ jobs:
 
       - name: Build web app for the old browser engine (Chromium 53)
         run: |
-          npm install --include=dev
-          test -x node_modules/.bin/vite || npm install --no-save vite
-          test -f node_modules/esbuild/package.json || npm install --no-save esbuild
+          npm install --include=dev --legacy-peer-deps
+          test -x node_modules/.bin/vite || npm install --no-save --legacy-peer-deps vite@^6.0.0
+          test -f node_modules/esbuild/package.json || npm install --no-save --legacy-peer-deps esbuild
 
           cat > vite.oldtab.config.mjs <<'EOF'
           export default {
