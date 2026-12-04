@@ -3395,21 +3395,22 @@ document.addEventListener("DOMContentLoaded", () => {
 })();
 /* ===== END FILES v8 ===== */
 
-/* ===== START DATA EXCHANGE v10 (PC = MASTER, PHONE = SECONDARY) =====================
-   REPLACES the whole old block "START ANDROID EXPORT/IMPORT FIX v9 ... END ... v9".
+/* ===== START DATA EXCHANGE v11 (PC = MASTER, PHONE = SECONDARY) =====================
+   REPLACES the block between "START ... v9" / "END ... v9"  OR  "START ... v10" / "END ... v10".
    Rules (same on PC and phone):
    - NOTES  : never deleted. Empty day -> imported text is added. Same day -> imported text is
               appended below the old text (nothing is added twice when the same file is imported again).
    - EVENTS : never deleted. Empty 30-min slot -> added. Event is changed ONLY when the same day
               and the same time slot already has a different text.
-   - SETTINGS: phone IMPORTS settings from a PC file. The phone NEVER exports settings
-              (phone file = notes + events only). PC never imports settings.
+   - SETTINGS: PC <-> PC: full export and full import (settings + events + notes).
+              Phone / tablet IMPORTS everything from a PC file, but EXPORTS only notes + events.
+              A file that comes from a phone never carries or changes settings.
    - Before every import a backup of notes and events is saved in 'td-sync-backup'.
    - Buttons are handled here directly (old merge with deletions in the older block is bypassed).
    ================================================================================== */
 (() => {
   'use strict';
-  if (window.tdXferV10) return;
+  if (window.tdXferV10 || window.tdXferV11) return;
 
   const isAndroid = /Android/i.test(navigator.userAgent);
   const REPLACE_SAME_SLOT = true;   // true: imported event replaces a DIFFERENT event in the SAME slot; false: old event stays
@@ -3528,6 +3529,12 @@ document.addEventListener("DOMContentLoaded", () => {
     return isObj(o) ? { raw, obj: o } : null;
   }
 
+  function fileInfo(d) {
+    const days = (k) => { try { return Object.keys(JSON.parse(d.keys[k].v || '{}')).length; } catch (_) { return 0; } };
+    const total = Object.keys(d.keys).length;
+    return T('нотатки ', 'notes ') + days('calendar_notes') + T(' дн., події ', ' days, events ') + days('calendar_planner') + T(' дн., ключів ', ' days, keys ') + total + ' (' + (d.source || 'pc') + ')';
+  }
+
   /* ---------- import ---------- */
   function importText(rawText) {
     let data;
@@ -3548,8 +3555,8 @@ document.addEventListener("DOMContentLoaded", () => {
     if (notesAdded) writes.push(['calendar_notes', JSON.stringify(notesNew)]);
     if (evAdded || evChanged) writes.push(['calendar_planner', JSON.stringify(planNew)]);
 
-    // settings: ONLY the phone, ONLY from a PC file
-    if (isAndroid && !fromPhone) {
+    // settings: from any file that does NOT come from a phone (PC <-> PC, PC -> phone)
+    if (!fromPhone) {
       Object.keys(data.keys).forEach((k) => {
         const rec = data.keys[k];
         if (skipped(k) || isData(k) || !rec || typeof rec.v !== 'string') return;
@@ -3557,7 +3564,7 @@ document.addEventListener("DOMContentLoaded", () => {
       });
     }
 
-    if (!writes.length) return T('Нічого нового — дані вже актуальні', 'Nothing new — already up to date');
+    if (!writes.length) return T('Нічого нового — дані вже актуальні', 'Nothing new — already up to date') + T(' · у файлі: ', ' · in file: ') + fileInfo(data);
 
     // backup, then write; if anything fails everything is rolled back
     try { lset('td-sync-backup', JSON.stringify({ t: Date.now(), notes: ln.raw, planner: lp.raw })); } catch (_) {}
@@ -3571,8 +3578,8 @@ document.addEventListener("DOMContentLoaded", () => {
     try { window.dispatchEvent(new Event('pl:changed')); } catch (_) {}
     setTimeout(() => { try { location.reload(); } catch (_) {} }, 1000);
     return T('✅ Імпортовано: нотаток ', '✅ Imported: notes ') + notesAdded + T(', нових подій ', ', new events ') + evAdded +
-           T(', змінених подій ', ', changed events ') + evChanged + (isAndroid ? T(', налаштувань ', ', settings ') + settings : '') +
-           T('. Перезавантаження…', '. Reloading…');
+           T(', змінених подій ', ', changed events ') + evChanged + T(', налаштувань ', ', settings ') + settings +
+           T(' · у файлі: ', ' · in file: ') + fileInfo(data) + T('. Перезавантаження…', '. Reloading…');
   }
   function restoreBackup() {
     try {
@@ -3583,6 +3590,17 @@ document.addEventListener("DOMContentLoaded", () => {
       setTimeout(() => location.reload(), 500);
       return 'restored';
     } catch (e) { return 'restore failed: ' + errText(e); }
+  }
+
+  function readFileText(file) {
+    return new Promise((resolve, reject) => {
+      try {
+        const r = new FileReader();
+        r.onload = () => resolve(String(r.result));
+        r.onerror = () => reject(r.error || new Error('read error'));
+        r.readAsText(file);
+      } catch (e) { reject(e); }
+    });
   }
 
   /* ---------- file choosing ---------- */
@@ -3606,7 +3624,7 @@ document.addEventListener("DOMContentLoaded", () => {
           const f = res && res.files && res.files[0];
           if (!f) return null;
           if (f.data) return decodeBase64Utf8(f.data);
-          if (f.blob && f.blob.text) return await f.blob.text();
+          if (f.blob) return await readFileText(f.blob);
           throw new Error('file has no data');
         } catch (e) {
           if (isCancel(e)) return null;
@@ -3616,7 +3634,7 @@ document.addEventListener("DOMContentLoaded", () => {
       }
     }
     const file = await pickWithInput();
-    return file ? await file.text() : null;
+    return file ? await readFileText(file) : null;
   }
 
   /* ---------- export ---------- */
@@ -3690,18 +3708,19 @@ document.addEventListener("DOMContentLoaded", () => {
     const d = document.querySelector('#td-xfer-box details div');
     if (d) {
       d.innerHTML = T(
-        'Нотатки та події НІКОЛИ не видаляються. Нотатки з файлу додаються під старий текст дня. Подія змінюється лише якщо в той самий день і час вже є інша подія. Телефон не передає налаштування — лише нотатки й події; налаштування телефон отримує з файлу ПК.',
-        'Notes and events are NEVER deleted. Notes from the file are added below the old text of the day. An event is changed only when the same day and time already has a different event. The phone never sends settings — only notes and events; the phone receives settings from the PC file.');
+        'Нотатки та події НІКОЛИ не видаляються. Нотатки з файлу додаються під старий текст дня. Подія змінюється лише якщо в той самий день і час вже є інша подія. ПК ↔ ПК: повний обмін (налаштування, події, нотатки). Телефон/планшет передає лише нотатки й події; налаштування отримує з файлу ПК.',
+        'Notes and events are NEVER deleted. Notes from the file are added below the old text of the day. An event is changed only when the same day and time already has a different event. PC <-> PC: full exchange (settings, events, notes). The phone/tablet sends only notes and events; it receives settings from the PC file.');
       clearInterval(helpTimer);
     } else if (++tries > 120) clearInterval(helpTimer);
   }, 500);
 
+  window.tdXferV11 = true;
   window.tdXferV10 = { importText, exportPc, restoreBackup, mergeNotes, mergePlan, buildExport };
   window.tdXfer = window.tdXfer || {};
-  window.tdXfer.import = async (file) => importText(await file.text());
+  window.tdXfer.import = async (file) => importText(await readFileText(file));
   window.tdXfer.export = () => (isAndroid ? exportAndroid(document.getElementById('td-xfer-status')) : exportPc());
 })();
-/* ===== END DATA EXCHANGE v10 (PC = MASTER, PHONE = SECONDARY) ===== */
+/* ===== END DATA EXCHANGE v11 (PC = MASTER, PHONE = SECONDARY) ===== */
 
 /* ===== START FIXED GEAR BUTTON & SETTINGS PANEL (SAFE TO DELETE) ===== */
 (() => {
