@@ -52,23 +52,38 @@ jobs:
       - name: Build web app for the old browser engine (Chromium 53)
         run: |
           npm install --include=dev --legacy-peer-deps
-          test -x node_modules/.bin/vite || npm install --no-save --legacy-peer-deps vite@^6.0.0
           test -f node_modules/esbuild/package.json || npm install --no-save --legacy-peer-deps esbuild
 
-          cat > vite.oldtab.config.mjs <<'EOF'
-          export default {
-            base: './',
-            build: {
-              outDir: 'dist-old',
-              emptyOutDir: true,
-              target: 'chrome53',
-              cssTarget: 'chrome53',
-              modulePreload: false,
-              rollupOptions: { output: { format: 'iife', inlineDynamicImports: true } }
-            }
-          };
-          EOF
-          npx vite build --config vite.oldtab.config.mjs
+          rm -rf dist-old
+          mkdir -p dist-old
+
+          # Detect where the web app source lives (www/, public/, dist/, or root)
+          if [ -f "www/index.html" ]; then
+            SRC_DIR="www"
+          elif [ -f "public/index.html" ]; then
+            SRC_DIR="public"
+          elif [ -f "dist/index.html" ]; then
+            SRC_DIR="dist"
+          elif [ -f "index.html" ]; then
+            SRC_DIR="."
+          else
+            HTML_FOUND=$(find . -maxdepth 3 -name "index.html" -not -path "*/node_modules/*" -not -path "*/legacy-build/*" | head -n 1)
+            if [ -z "$HTML_FOUND" ]; then
+              echo "ERROR: Could not find index.html anywhere in repository!"
+              find . -maxdepth 3 -not -path '*/.*'
+              exit 1
+            fi
+            SRC_DIR=$(dirname "$HTML_FOUND")
+          fi
+          echo "Using web app directory: $SRC_DIR"
+
+          if [ -f "vite.config.js" ] || [ -f "vite.config.ts" ] || [ -f "vite.config.mjs" ]; then
+            npx vite build --outDir dist-old --base ./
+          else
+            cp -r "$SRC_DIR"/. dist-old/
+            rm -rf dist-old/node_modules dist-old/.git dist-old/.github dist-old/legacy-build dist-old/legacy-output dist-old/dist-old
+          fi
+
           test -f dist-old/index.html || (echo "dist-old/index.html not found" && exit 1)
 
           cat > dist-old/td-polyfills.js <<'EOF'
@@ -437,12 +452,20 @@ jobs:
           new Function('module', 'exports', cssCode).call({}, mod, mod.exports);
           const fixCss = mod.exports;
 
-          // 1) every .css file of the build
+          // 1) every .css file and .js file of the build
           (function walk(dir) {
             for (const n of fs.readdirSync(dir)) {
               const p = path.join(dir, n);
               if (fs.statSync(p).isDirectory()) walk(p);
               else if (p.endsWith('.css')) fs.writeFileSync(p, fixCss(fs.readFileSync(p, 'utf8')));
+              else if (p.endsWith('.js') && !['td-polyfills.js', 'td-shim.js', 'td-cssfix.js', 'td-cssfix-run.js'].includes(n)) {
+                try {
+                  const r = esbuild.transformSync(fs.readFileSync(p, 'utf8'), { target: 'chrome53', loader: 'js' });
+                  fs.writeFileSync(p, r.code);
+                } catch (e) {
+                  console.warn('external js NOT converted:', p, String(e.message).split('\n')[0]);
+                }
+              }
             }
           })('dist-old');
 
