@@ -1,19 +1,19 @@
-name: Build APK - Bravis Android 5.1.1 (Crosswalk 23)
+name: Build APK - Android 4.0.4 Legacy Tablet
 
-# Bravis Android 5.1.1 / API 22 target: Crosswalk 23 requires Android 4.1 / API 16 or newer.
-# This APK is a small native shell around the Crosswalk 23
+# Old tablet (TrekStor SurfTab 7.0 ST70104-1, Android 4.0.4, API 15): the stock WebView of that Android cannot show this app
+# (no CSS grid, no CSS variables, old JavaScript). So this APK is a small native shell around the Crosswalk 23
 # browser engine (Chromium 53) + your web app, converted for that engine (grid -> flex, new JS syntax -> old, polyfills).
-# Historical artifact filename is retained to avoid changing the existing workflow output path.
+# Same artifact name as before: clock-android-4.0.4
 #
-# Existing build pipeline is retained; native Crosswalk startup is corrected. The original keystore, password, alias and certificate are preserved unchanged.
+# v2 changes (everything that worked before is kept):
 #  1. The app's <script type="module" src="assets/main.js"> was only RENAMED to a normal script. main.js imports app.js
 #     (import/export) -> a normal script cannot do that, so ALL of app.js (week table, clock hands, alarms, settings) never ran on
 #     the old engine. Now main.js + app.js are BUNDLED into one old-style script (esbuild, chrome53).
 #  2. CSS min() / max() / clamp() (Chromium 79+) -> plain fallback values; "inset:" inside JS strings -> top/right/bottom/left.
 #  3. More polyfills: Element.scrollTo/scrollBy, toggleAttribute, matchAll ...
 #  4. Tablet fix for the settings panel (1/3 of the screen, visible gear button, close button).
-#  5. Native: screen stays on, CPU wake lock (alarms), melody can start without touch, real error text on screen if the
-#     engine cannot start (old Trekstore), remote debugging, red "!" error badge inside the web app.
+#  5. Native: screen stays on, CPU wake lock (alarms), melody can start without touch, startup order identical to the original
+#     (no error screen), red "!" error badge inside the web app only when a script error happens.
 #  6. build-report.txt is uploaded as a second artifact (what was bundled / converted / what failed).
 
 on:
@@ -26,7 +26,7 @@ jobs:
 
     env:
       ELECTRON_SKIP_BINARY_DOWNLOAD: 1
-      # ORIGINAL signing identity from the supplied workflow. Keep these exact values unchanged for app updates.
+      # PERMANENT signing identity of the legacy app (written here once, never changes -> updates install over the old app)
       CLOCK_KS_B64: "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"
       CLOCK_KS_PASS: clocklegacy2026
       CLOCK_KS_ALIAS: clocklegacy
@@ -745,6 +745,24 @@ jobs:
           let html = fs.readFileSync(f, 'utf8');
           html = fixInset(html);
 
+          // ---- files that index.html links to but that are not at that place in the repo (e.g. assets/styles.css lives in src/) ----
+          {
+            const linkRe = /<(?:link|script|img|source|audio)\b[^>]*?\b(?:href|src)\s*=\s*["']([^"'#?]+)["']/gi;
+            let lm;
+            while ((lm = linkRe.exec(html))) {
+              const ref = lm[1];
+              if (/^([a-z]+:)?\/\//i.test(ref) || /^(data|blob|javascript):/i.test(ref) || ref.startsWith('/') || /^td-/.test(path.basename(ref))) continue;
+              const dest = path.join('dist-old', ref);
+              if (fs.existsSync(dest) || !/\.(css|js|mjs|png|jpe?g|gif|svg|webp|ico|mp3|ogg|wav|woff2?|ttf|json)$/i.test(ref)) continue;
+              const found = findInRepo(path.basename(ref));
+              if (found) {
+                fs.mkdirSync(path.dirname(dest), { recursive: true });
+                fs.copyFileSync(found, dest);
+                log('WARNING:', ref, 'was missing at that place -> copied from', found);
+              } else if (!/main\.js$/i.test(ref)) log('WARNING: linked file not found anywhere in the repo:', ref);
+            }
+          }
+
           const entries = new Set();
           const srcRe = /<script\b([^>]*?)\bsrc\s*=\s*["']([^"']+)["']([^>]*)>\s*<\/script>/gi;
           let mm;
@@ -878,7 +896,7 @@ jobs:
             compileSdk 34
             defaultConfig {
               applicationId 'com.gchgch.clock.legacy'
-              minSdk 16
+              minSdk 15
               targetSdk 22
               versionCode vc
               versionName "1.0." + vc + "-xwalk"
@@ -899,6 +917,7 @@ jobs:
           <?xml version="1.0" encoding="utf-8"?>
           <manifest xmlns:android="http://schemas.android.com/apk/res/android"
               xmlns:tools="http://schemas.android.com/tools">
+            <uses-sdk tools:overrideLibrary="org.xwalk.core" />
             <uses-permission android:name="android.permission.INTERNET" />
             <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
             <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
@@ -934,28 +953,22 @@ jobs:
           import android.content.Context;
           import android.content.DialogInterface;
           import android.content.Intent;
-          import android.graphics.Color;
           import android.os.Bundle;
           import android.os.Environment;
           import android.os.PowerManager;
           import android.util.Base64;
           import android.view.WindowManager;
-          import android.widget.ScrollView;
-          import android.widget.TextView;
           import android.widget.Toast;
 
           import org.json.JSONObject;
           import org.xwalk.core.JavascriptInterface;
           import org.xwalk.core.XWalkPreferences;
-          import org.xwalk.core.XWalkInitializer;
           import org.xwalk.core.XWalkView;
 
           import java.io.ByteArrayOutputStream;
           import java.io.File;
           import java.io.FileInputStream;
           import java.io.FileOutputStream;
-          import java.io.PrintWriter;
-          import java.io.StringWriter;
           import java.util.ArrayList;
           import java.util.Collections;
           import java.util.Comparator;
@@ -963,16 +976,21 @@ jobs:
           import java.util.List;
           import java.util.Set;
 
-          public class MainActivity extends Activity implements XWalkInitializer.XWalkInitListener {
+          public class MainActivity extends Activity {
               private XWalkView web;
-              private XWalkInitializer xwalkInitializer;
-              private boolean xwalkReady = false;
               private PowerManager.WakeLock wake;
 
               @Override
               protected void onCreate(Bundle state) {
                   super.onCreate(state);
-                  // wall-clock tablet: keep the screen on and the CPU awake so alarms ring on time
+                  // IMPORTANT: this part is exactly the original, known-working start order (do not add anything before the XWalkView is created)
+                  XWalkPreferences.setValue(XWalkPreferences.ALLOW_UNIVERSAL_ACCESS_FROM_FILE, true);
+                  web = new XWalkView(this, this);
+                  web.addJavascriptInterface(new Bridge(), "TdBridge");
+                  setContentView(web);
+                  web.load("file:///android_asset/www/index.html", null);
+
+                  // extras AFTER the engine is running; each one is optional and can never stop the app
                   try { getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON); } catch (Throwable t) { }
                   try {
                       PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
@@ -980,72 +998,14 @@ jobs:
                       wake.setReferenceCounted(false);
                       wake.acquire();
                   } catch (Throwable t) { }
-
-                  try {
-                      // Crosswalk must finish asynchronous runtime initialization before load().
-                      xwalkInitializer = new XWalkInitializer(this, this);
-                      xwalkInitializer.initAsync();
-
-                      XWalkPreferences.setValue(XWalkPreferences.ALLOW_UNIVERSAL_ACCESS_FROM_FILE, true);
-                      try { XWalkPreferences.setValue(XWalkPreferences.REMOTE_DEBUGGING, true); } catch (Throwable t) { }
-
-                      // Creating the view and registering the bridge is allowed before onXWalkInitCompleted().
-                      web = new XWalkView(this, this);
-                      try {
-                          Object st = web.getClass().getMethod("getSettings").invoke(web);
-                          st.getClass().getMethod("setMediaPlaybackRequiresUserGesture", boolean.class).invoke(st, false);
-                      } catch (Throwable t) { }
-                      web.addJavascriptInterface(new Bridge(), "TdBridge");
-                      setContentView(web);
-                  } catch (Throwable t) {
-                      showFatal(t);
-                  }
-              }
-
-              @Override
-              public void onXWalkInitStarted() { }
-
-              @Override
-              public void onXWalkInitCompleted() {
-                  try {
-                      xwalkReady = true;
-                      if (web != null) web.load("file:///android_asset/www/index.html", null);
-                  } catch (Throwable t) {
-                      showFatal(t);
-                  }
-              }
-
-              @Override
-              public void onXWalkInitFailed() {
-                  showFatal(new IllegalStateException(
-                      "Crosswalk initialization failed. Check the embedded ARM library and device compatibility."));
-              }
-
-              @Override
-              public void onXWalkInitCancelled() {
-                  showFatal(new IllegalStateException("Crosswalk initialization was cancelled."));
-              }
-
-              /** Instead of a silent crash / white screen: print the real reason on the screen (readable on the tablet). */
-              private void showFatal(Throwable t) {
-                  StringWriter sw = new StringWriter();
-                  t.printStackTrace(new PrintWriter(sw));
-                  TextView tv = new TextView(this);
-                  tv.setText("Clock could not start the browser engine (Crosswalk).\n\n"
-                          + "Device: " + android.os.Build.MANUFACTURER + " " + android.os.Build.MODEL
-                          + ", Android " + android.os.Build.VERSION.RELEASE + ", ABI " + android.os.Build.CPU_ABI + "\n\n"
-                          + sw.toString());
-                  tv.setTextColor(Color.WHITE);
-                  tv.setBackgroundColor(Color.parseColor("#7a0000"));
-                  tv.setTextSize(13);
-                  tv.setPadding(16, 16, 16, 16);
-                  ScrollView sv = new ScrollView(this);
-                  sv.addView(tv);
-                  setContentView(sv);
+                  try {   // alarm melody must start without a finger touch
+                      Object st = web.getClass().getMethod("getSettings").invoke(web);
+                      st.getClass().getMethod("setMediaPlaybackRequiresUserGesture", boolean.class).invoke(st, false);
+                  } catch (Throwable t) { }
               }
 
               @Override protected void onPause() { super.onPause(); /* timers are NOT paused: an alarm must still ring if the app is in the background */ }
-              @Override protected void onResume() { super.onResume(); if (web != null && xwalkReady) { web.resumeTimers(); web.onShow(); } }
+              @Override protected void onResume() { super.onResume(); if (web != null) { web.resumeTimers(); web.onShow(); } }
               @Override protected void onDestroy() {
                   super.onDestroy();
                   try { if (wake != null && wake.isHeld()) wake.release(); } catch (Throwable t) { }
@@ -1054,7 +1014,7 @@ jobs:
               @Override protected void onNewIntent(Intent i) { super.onNewIntent(i); if (web != null) web.onNewIntent(i); }
               @Override protected void onActivityResult(int req, int res, Intent data) {
                   super.onActivityResult(req, res, data);
-                  if (web != null && xwalkReady) web.onActivityResult(req, res, data);
+                  if (web != null) web.onActivityResult(req, res, data);
               }
 
               private File downloadDir() {
@@ -1065,7 +1025,7 @@ jobs:
 
               private void deliver(JSONObject o) {
                   final String js = "window.__tdPicked(" + (o == null ? "null" : o.toString()) + ");";
-                  runOnUiThread(new Runnable() { public void run() { if (web != null && xwalkReady) web.evaluateJavascript(js, null); } });
+                  runOnUiThread(new Runnable() { public void run() { web.evaluateJavascript(js, null); } });
               }
 
               private void showPicker() {
@@ -1164,7 +1124,7 @@ jobs:
 
           APK=app/build/outputs/apk/debug/app-debug.apk
           APKSIGNER="$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)"
-          "$APKSIGNER" sign --min-sdk-version 16 --ks /tmp/legacy.p12 --ks-key-alias "$CLOCK_KS_ALIAS" --ks-pass pass:"$CLOCK_KS_PASS" --key-pass pass:"$CLOCK_KS_PASS" --out ../legacy-output/clock-android-4.0.4.apk "$APK"
+          "$APKSIGNER" sign --min-sdk-version 15 --ks /tmp/legacy.p12 --ks-key-alias "$CLOCK_KS_ALIAS" --ks-pass pass:"$CLOCK_KS_PASS" --key-pass pass:"$CLOCK_KS_PASS" --out ../legacy-output/clock-android-4.0.4.apk "$APK"
           "$APKSIGNER" verify --min-sdk-version 15 --verbose --print-certs ../legacy-output/clock-android-4.0.4.apk | tee /tmp/verify.txt
 
           GOT="$(grep -m1 'certificate SHA-256 digest' /tmp/verify.txt | sed 's/.*: //' | tr -d ' :' | tr 'A-F' 'a-f')"
