@@ -5,6 +5,10 @@ name: Build APK - Android 4.0.4 Legacy Tablet
 # browser engine (Chromium 53) + your web app, converted for that engine (grid -> flex, new JS syntax -> old, polyfills).
 # Same artifact name as before: clock-android-4.0.4
 #
+# v5: every build uses the FRESHEST project files (index.html, styles.css, the file that defines bootstrapApp under ANY name such as
+#     app.js / app_93f9c8.js, main.js): newest git commit wins; the log, the run summary and the build report say which file was used,
+#     and a "PARAMETER CHECK" lists every settings control of the app that is (not) present in the built app.
+#     An unfinished inline script of index.html (missing "})();") is closed automatically, so its settings appear.
 # v4: TWO APKs are built from this one file (matrix below); one failing never stops the other.
 #     - Bravis / Android 4.1+ : Crosswalk 23 (Chromium 53), artifact clock-android-4.0.4  (works, unchanged).
 #     - Trekstore / Android 4.0.4: artifact clock-trekstore-firefox-launcher. Crosswalk 23 crashes on 4.0.4 (needs
@@ -965,6 +969,7 @@ jobs:
           function allInRepo(base) {
             const bad = new Set(['node_modules', 'dist-old', 'legacy-build', 'legacy-output', '.git', '.github']);
             const found = [];
+            const defRe = /export\s+(?:async\s+)?function\s+bootstrapApp\b|export\s+(?:const|let|var)\s+bootstrapApp\b|export\s*\{[^}]*\bbootstrapApp\b[^}]*\}|\bas\s+bootstrapApp\b/;
             (function walk(dir) {
               let list = [];
               try { list = fs.readdirSync(dir); } catch (e) { return; }
@@ -972,11 +977,18 @@ jobs:
                 if (bad.has(n)) continue;
                 const p = path.join(dir, n);
                 let st; try { st = fs.statSync(p); } catch (e) { continue; }
-                if (st.isDirectory()) walk(p); else if (n === base) found.push(p);
+                if (st.isDirectory()) { walk(p); continue; }
+                if (base === 'app.js') {
+                  // the app code may live in a file with ANY name (app.js, app_1.js, app.min.js ...): take every js file that defines bootstrapApp
+                  if (/\.m?js$/i.test(n) && st.size < 5000000 && !/^td-/.test(n)) {
+                    try { if (defRe.test(fs.readFileSync(p, 'utf8'))) found.push(p); } catch (e) {}
+                  }
+                } else if (n === base) found.push(p);
               }
             })('.');
             return found;
           }
+
           function pickAppJs() {
             const list = allInRepo('app.js').filter((f) => /bootstrapApp/.test(fs.readFileSync(f, 'utf8')));
             if (!list.length) return findInRepo('app.js');
@@ -1057,7 +1069,7 @@ jobs:
               if (appJs && /main\.js$/i.test(p)) {
                 fs.mkdirSync(path.dirname(p), { recursive: true });
                 fs.copyFileSync(appJs, path.join(path.dirname(p), 'app.js'));
-                fs.writeFileSync(p, "import { bootstrapApp } from './app.js';\nbootstrapApp();\n");
+                fs.writeFileSync(p, 'import { bootstrapApp } from ' + JSON.stringify(path.resolve(appJs)) + ';\nbootstrapApp();\n');
                 log('WARNING:', p, 'was missing -> created entry that calls bootstrapApp() from', appJs);
               } else { log('WARNING: script not found:', p); continue; }
             }
@@ -1135,6 +1147,18 @@ jobs:
               ok++;
               return '<script' + attrs.replace(/\s+type=["']module["']/i, '') + '>' + downlevel(r.code).replace(/<\/script/gi, '<\\/script') + '</script>';
             } catch (e) {
+              // a script that is cut off (missing closing brackets) is a syntax error in EVERY browser, so none of its settings ever appear:
+              // try to close it, and use it only if it then parses
+              if (/Unexpected end of file/.test(String(e.message))) {
+                for (const tail of ['\n})();', '\n});', '\n}', '\n})();\n})();']) {
+                  try {
+                    const r2 = esbuild.transformSync(code + tail, { target: ESB_TARGET, loader: 'js' });
+                    ok++;
+                    log('REPAIRED an unfinished inline script (added ' + JSON.stringify(tail.trim()) + '):', code.trim().split('\n').slice(0, 2).join(' ').slice(0, 80));
+                    return '<script' + attrs.replace(/\s+type=["']module["']/i, '') + '>' + downlevel(r2.code).replace(/<\/script/gi, '<\\/script') + '</script>';
+                  } catch (e2) { /* try the next ending */ }
+                }
+              }
               bad++;
               log('inline script NOT converted (left as it is, same as before):', code.trim().split('\n').slice(0, 2).join(' ').slice(0, 90), '=>', String(e.message).split('\n').slice(1, 2).join(' '));
               return m;
@@ -1149,8 +1173,29 @@ jobs:
           const tag = '<script defer src="./td-tablet.js"></script><script defer src="./td-conic.js"></script>';
           html = endIdx >= 0 ? html.slice(0, endIdx) + tag + html.slice(endIdx) : html + tag;
           {
+            // proof of what is inside the app: written to the log, to the build report and to the GitHub run summary
+            const lines = [];
+            try {
+              const m = fs.readFileSync('dist-old/assets/main.js', 'utf8');
+              const yes = (b) => (b ? 'YES' : 'no');
+              lines.push('CONTENT CHECK of the bundled app (dist-old/assets/main.js):');
+              lines.push('  new gear/time-line button settings block (tdGearAndNowBtnSettings): ' + yes(/tdGearAndNowBtnSettings/.test(m)));
+              lines.push('  old fixed month-number size (font-size:2.4rem): ' + yes(/font-size:\s*2\.4rem/.test(m)) + '   <- must be "no"');
+              lines.push('  app.js source used: ' + (USED_APP ? USED_APP.f + ' (' + USED_APP.lines + ' lines, md5 ' + USED_APP.md5 + ')' : 'main.js of the repository'));
+              if (!/tdGearAndNowBtnSettings/.test(m)) lines.push('WARNING: the newest block is NOT in the built app: the repository copy of app.js that was used is older than your edit.');
+              if (/font-size:\s*2\.4rem/.test(m)) lines.push('WARNING: the old fixed month-number size is still in the built app.');
+            } catch (e) { lines.push('content check not possible: ' + e.message); }
+            lines.forEach((l) => log(l));
+            if (process.env.GITHUB_STEP_SUMMARY) { try { fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, '### ' + (process.env.TD_VARIANT || '') + ' build\n```\n' + lines.join('\n') + '\n```\n'); } catch (e) {} }
+          }
+          {
             const b = { time: new Date().toISOString().replace('T', ' ').slice(0, 16) + ' UTC', lines: USED_APP ? USED_APP.lines : 'main.js from repo', md5: USED_APP ? USED_APP.md5 : '-' };
-            fs.writeFileSync('dist-old/td-build.js', "(function(){var b=" + JSON.stringify(b) + ";window.TD_BUILD=b;function show(){if(!document.body)return;var d=document.createElement('div');d.textContent='build '+b.time+' | app.js '+b.lines+' lines '+b.md5;d.style.cssText='position:fixed;right:4px;top:4px;padding:2px 6px;background:rgba(0,0,0,.65);color:#fff;font:11px monospace;z-index:2147483647;pointer-events:none;border-radius:4px;';document.body.appendChild(d);setTimeout(function(){if(d.parentNode)d.parentNode.removeChild(d);},10000);}if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',show);else show();})();");
+            fs.writeFileSync('dist-old/td-build.js', "(function(){var b=" + JSON.stringify(b) + ";window.TD_BUILD=b;function show(){if(!document.body)return;var d=document.createElement('div');d.textContent='build '+b.time+' | app.js '+b.lines+' lines '+b.md5;d.style.cssText='position:fixed;right:4px;top:4px;padding:2px 6px;background:rgba(0,0,0,.65);color:#fff;font:11px monospace;z-index:2147483647;pointer-events:none;border-radius:4px;';document.body.appendChild(d);setTimeout(function(){if(d.parentNode)d.parentNode.removeChild(d);},25000);}if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',show);else show();})();");
+          }
+          if (process.env.TD_KEEP_GRID === '1') {
+            // Firefox keeps files in its cache: make every local script / stylesheet address new in each build
+            const bust = Date.now().toString(36);
+            html = html.replace(/(<(?:script|link)\b[^>]*?\b(?:src|href)\s*=\s*["'])(\.?\.?\/?[^"'?#:]+\.(?:js|css))(["'])/gi, (m, a, u, z) => (/^(https?:)?\/\//i.test(u) ? m : a + u + '?b=' + bust + z));
           }
           fs.writeFileSync(f, html);
           if (NEED_ES5) {
@@ -1171,6 +1216,71 @@ jobs:
           fs.writeFileSync('build-report.txt', REPORT.join('\n') + '\n');
           EOF
           node prep-old.mjs
+
+      - name: Parameter check (are all settings of the app inside the built app?)
+        continue-on-error: true
+        run: |
+          npm install --no-save --legacy-peer-deps playwright-core || true
+          cat > param-check.mjs <<'EOF'
+          import fs from 'fs';
+          import path from 'path';
+          import http from 'http';
+          import { createRequire } from 'module';
+          const require = createRequire(path.resolve('package.json'));
+          const out = [];
+          const log = (s) => { console.log(s); out.push(s); };
+          let chromium;
+          try { ({ chromium } = require('playwright-core')); } catch (e) { console.log('playwright-core is not available: parameter check skipped'); process.exit(0); }
+          const exe = [process.env.TD_CHROME, '/usr/bin/google-chrome', '/usr/bin/google-chrome-stable', '/usr/bin/chromium', '/usr/bin/chromium-browser'].find((p) => p && fs.existsSync(p));
+          if (!exe) { console.log('No Chrome on this runner: parameter check skipped'); process.exit(0); }
+
+          // 1) every control (input / select / textarea) that the app declares: in index.html and in the bundled app code
+          const declared = new Set();
+          const re = /<(?:input|select|textarea)\b[^>]*?\bid\s*=\s*\\?["']([A-Za-z][\w-]*)\\?["']/g;
+          function scan(file) { let m; const txt = fs.readFileSync(file, 'utf8'); while ((m = re.exec(txt))) declared.add(m[1]); }
+          scan('dist-old/index.html');
+          (function walk(d) {
+            for (const n of fs.readdirSync(d)) {
+              const p = path.join(d, n);
+              if (fs.statSync(p).isDirectory()) { if (n !== 'src' && n !== 'node_modules') walk(p); }
+              else if (/\.js$/.test(n) && !/^td-/.test(n)) scan(p);
+            }
+          })('dist-old');
+
+          // 2) open the built app in Chrome and see which of them really exist
+          const types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.png': 'image/png', '.svg': 'image/svg+xml', '.json': 'application/json', '.mp3': 'audio/mpeg' };
+          const server = http.createServer((req, res) => {
+            const f = path.join('dist-old', decodeURIComponent(req.url.split('?')[0]).replace(/^\/+/, '') || 'index.html');
+            fs.readFile(fs.existsSync(f) && fs.statSync(f).isFile() ? f : 'dist-old/index.html', (e, b) => { res.writeHead(200, { 'Content-Type': types[path.extname(f)] || 'application/octet-stream' }); res.end(b); });
+          }).listen(0);
+          const port = server.address().port;
+          const browser = await chromium.launch({ executablePath: exe, args: ['--no-sandbox'] });
+          const ctx = await browser.newContext({ viewport: { width: 1024, height: 600 }, userAgent: 'Mozilla/5.0 (Linux; Android 5.1.1; NB 102) AppleWebKit/537.36 Chrome/53.0 Safari/537.36' });
+          const page = await ctx.newPage();
+          const errors = [];
+          page.on('pageerror', (e) => errors.push(String(e.message).slice(0, 140)));
+          await page.goto('http://localhost:' + port + '/index.html');
+          await page.waitForTimeout(9000);
+          const ids = [...declared];
+          const res = await page.evaluate((list) => ({
+            missing: list.filter((id) => !document.getElementById(id)),
+            panelControls: document.querySelectorAll('#panel input, #panel select, #panel textarea').length,
+            week: document.querySelectorAll('.hdr-cell').length,
+            hours: (document.getElementById('hours-sidebar') || { children: [] }).children.length,
+            numbers: document.querySelectorAll('.num span').length
+          }), ids);
+          await browser.close(); server.close();
+          log('PARAMETER CHECK of the built app (' + (process.env.TD_VARIANT || '') + ')');
+          log('  settings controls declared in the app code: ' + ids.length);
+          log('  found in the running app: ' + (ids.length - res.missing.length) + '   (controls inside the settings panel: ' + res.panelControls + ')');
+          log('  week table header cells: ' + res.week + ', hour rows: ' + res.hours + ', clock numbers: ' + res.numbers);
+          log('  NOT found after 9 s: ' + (res.missing.length ? res.missing.join(', ') : 'none') + (res.missing.length ? '   (some belong to pop-ups that are created only when opened)' : ''));
+          log('  script errors: ' + (errors.length ? errors.join(' | ') : 'none'));
+          fs.appendFileSync('build-report.txt', out.join('\n') + '\n');
+          if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, '```\n' + out.join('\n') + '\n```\n');
+
+          EOF
+          node param-check.mjs
 
       - name: Install Android SDK parts
         run: |

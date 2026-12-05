@@ -4197,3 +4197,58 @@ document.addEventListener("DOMContentLoaded", () => {
 })();
 /* ===== END GEAR BUTTON & SCROLL-NOW BUTTON SETTINGS (CLEAN) ===== */
 
+
+/* ===== CURRENT MONTH CLOCK NUMBER SIZE ===== */
+(() => {
+  const common = document.getElementById('v-num-size-custom');
+  if (!common || document.getElementById('td-month-size-row')) return;
+
+  const row = document.createElement('div');
+  row.className = 'row';
+  row.id = 'td-month-size-row';
+  row.style.marginTop = '6px';
+
+  const isEn = localStorage.getItem('app-lang') === 'en';
+
+  row.innerHTML = `
+    <span>${isEn ? 'Current month number size (%)' : 'Розмір цифри поточного місяця (%)'}</span>
+    <span style="display:flex;align-items:center;gap:6px;">
+      <input type="range" id="td-month-size" min="5" max="500" step="5" style="width:160px">
+      <b id="td-month-size-value" style="min-width:42px;text-align:right"></b>
+    </span>
+  `;
+
+  common.closest('.row').after(row);
+
+  const slider = document.getElementById('td-month-size');
+  const output = document.getElementById('td-month-size-value');
+
+  slider.value = localStorage.getItem('td-month-size') || 145;
+
+  function applyMonthSize() {
+    const month = new Date().getMonth() + 1;
+    const number = document.querySelector('.current-month span');
+    if (!number) return;
+
+    const percent = Number(slider.value) || 145;
+
+    number.style.setProperty(
+      'transform',
+      `rotate(-${month * 30}deg) scale(${percent / 100})`,
+      'important'
+    );
+
+    output.textContent = percent + '%';
+  }
+
+  slider.addEventListener('input', () => {
+    localStorage.setItem('td-month-size', slider.value);
+    applyMonthSize();
+  });
+
+  common.addEventListener('input', applyMonthSize);
+
+  output.textContent = slider.value + '%';
+  applyMonthSize();
+})();
+/* ===== END CURRENT MONTH CLOCK NUMBER SIZE ===== */
