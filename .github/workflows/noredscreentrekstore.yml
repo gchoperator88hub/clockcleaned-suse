@@ -5,6 +5,10 @@ name: Build APK - Android 4.0.4 Legacy Tablet
 # browser engine (Chromium 53) + your web app, converted for that engine (grid -> flex, new JS syntax -> old, polyfills).
 # Same artifact name as before: clock-android-4.0.4
 #
+# v3: TWO APKs are built from this one file (matrix below). Bravis keeps working exactly as before (artifact clock-android-4.0.4).
+#     NEW artifact clock-trekstore-android-4.0.4 is for the TrekStor SurfTab (Android 4.0.4): it uses Crosswalk 19 (Chromium 49),
+#     because Crosswalk 23 needs android.view.Choreographer (Android 4.1+) and crashes on 4.0.4. For that old engine the web app is
+#     additionally converted to plain ES5 (TypeScript). If the Trekstore build fails, the Bravis build is NOT affected.
 # v2 changes (everything that worked before is kept):
 #  1. The app's <script type="module" src="assets/main.js"> was only RENAMED to a normal script. main.js imports app.js
 #     (import/export) -> a normal script cannot do that, so ALL of app.js (week table, clock hands, alarms, settings) never ran on
@@ -12,8 +16,8 @@ name: Build APK - Android 4.0.4 Legacy Tablet
 #  2. CSS min() / max() / clamp() (Chromium 79+) -> plain fallback values; "inset:" inside JS strings -> top/right/bottom/left.
 #  3. More polyfills: Element.scrollTo/scrollBy, toggleAttribute, matchAll ...
 #  4. Tablet fix for the settings panel (1/3 of the screen, visible gear button, close button).
-#  5. Native: screen stays on, CPU wake lock (alarms), melody can start without touch, real error text on screen if the
-#     engine cannot start (old Trekstore), remote debugging. The red diagnostic badge is removed.
+#  5. Native: screen stays on, CPU wake lock (alarms), melody can start without touch, startup order identical to the original
+#     (no error screen), red "!" error badge inside the web app only when a script error happens.
 #  6. build-report.txt is uploaded as a second artifact (what was bundled / converted / what failed).
 
 on:
@@ -23,8 +27,31 @@ on:
 jobs:
   legacy-apk:
     runs-on: ubuntu-22.04
+    # Two independent builds from the same source (one failing never stops the other):
+    #  bravis    = Crosswalk 23 (Chromium 53) for Android 4.1+ / 5.x  (Bravis NB 102, Android 5.1.1)  -> artifact clock-android-4.0.4  (UNCHANGED)
+    #  trekstore = Crosswalk 19 (Chromium 49) for Android 4.0.x       (TrekStor SurfTab ST70104-1)    -> artifact clock-trekstore-android-4.0.4
+    #  Crosswalk 20+ dropped Android 4.0 (it needs android.view.Choreographer = Android 4.1), Crosswalk 19 is the last one that runs on 4.0.4.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variant: bravis
+            apk: clock-android-4.0.4
+            target: chrome53
+            xwalk: 23.53.589.4
+            experimental: false
+          - variant: trekstore
+            apk: clock-trekstore-android-4.0.4
+            target: chrome49
+            xwalk: 19.49.514.5
+            experimental: true
+    continue-on-error: ${{ matrix.experimental }}
 
     env:
+      TD_VARIANT: ${{ matrix.variant }}
+      TD_APK: ${{ matrix.apk }}
+      TD_TARGET: ${{ matrix.target }}
+      TD_XWALK: ${{ matrix.xwalk }}
       ELECTRON_SKIP_BINARY_DOWNLOAD: 1
       # PERMANENT signing identity of the legacy app (written here once, never changes -> updates install over the old app)
       CLOCK_KS_B64: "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"
@@ -52,18 +79,41 @@ jobs:
         with:
           gradle-version: 8.4
 
-      - name: Download Crosswalk 23 AAR from GitHub Mirror
+      - name: Download Crosswalk AAR (23 for Bravis / 19 for Trekstore)
         run: |
           mkdir -p /tmp/xwalk-libs
-          URL="https://github.com/nviswanathan/xwalk_core_library/raw/master/xwalk_core_library-23.53.589.4.aar"
-          echo "Downloading Crosswalk 23.53.589.4 from GitHub mirror..."
-          curl -f -L --retry 3 --retry-delay 5 -o /tmp/xwalk-libs/xwalk_core_library-23.53.589.4.aar "$URL"
-          ls -lh /tmp/xwalk-libs/xwalk_core_library-23.53.589.4.aar
+          OUT=/tmp/xwalk-libs/xwalk_core_library.aar
+          rm -f "$OUT"
+          if [ "$TD_VARIANT" = "bravis" ]; then
+            URL="https://github.com/nviswanathan/xwalk_core_library/raw/master/xwalk_core_library-23.53.589.4.aar"
+            echo "Downloading Crosswalk 23.53.589.4 from GitHub mirror..."
+            curl -f -L --retry 3 --retry-delay 5 -o "$OUT" "$URL"
+          else
+            # Android 4.0.4 needs Crosswalk 19 (Chromium 49). Try the official Crosswalk maven first, then mirrors.
+            MAVEN="https://download.01.org/crosswalk/releases/crosswalk/android/maven2/org/xwalk/xwalk_core_library"
+            VERS="19.49.514.5 19.49.514.4 19.49.514.3 19.49.514.2 19.49.514.1 19.49.514.0"
+            DISC="$(curl -fsL --retry 2 "$MAVEN/maven-metadata.xml" 2>/dev/null | grep -o '<version>19\.[0-9.]*</version>' | sed 's/<[^>]*>//g' | sort -Vr | tr '\n' ' ' || true)"
+            echo "Versions 19.x listed by the Crosswalk maven: ${DISC:-none (listing not available)}"
+            for V in $DISC $VERS; do
+              for URL in "$MAVEN/$V/xwalk_core_library-$V.aar" "https://github.com/nviswanathan/xwalk_core_library/raw/master/xwalk_core_library-$V.aar"; do
+                echo "Trying $URL"
+                if curl -fsL --retry 2 --retry-delay 3 -o "$OUT" "$URL" && unzip -tq "$OUT" >/dev/null 2>&1; then
+                  echo "Downloaded Crosswalk $V"; break 2
+                fi
+                rm -f "$OUT"
+              done
+            done
+          fi
+          [ -s "$OUT" ] || { echo "Could not download the Crosswalk AAR for variant $TD_VARIANT"; exit 1; }
+          ls -lh "$OUT"
+          unzip -l "$OUT" | grep -E "jni/|classes.jar|AndroidManifest" | head -20
+          unzip -p "$OUT" AndroidManifest.xml | strings | grep -i -m3 "minSdk\|uses-sdk" || true
 
-      - name: Build web app for the old browser engine (Chromium 53)
+      - name: Build web app for the old browser engine (Chromium 53 / 49)
         run: |
           npm install --include=dev --legacy-peer-deps
           test -f node_modules/esbuild/package.json || npm install --no-save --legacy-peer-deps esbuild
+          if [ "$TD_TARGET" = "chrome49" ]; then npm install --no-save --legacy-peer-deps typescript@5.4.5; fi
 
           rm -rf dist-old
           mkdir -p dist-old
@@ -544,6 +594,45 @@ jobs:
           })();
           EOF
 
+          cat > dist-old/td-diag.js <<'EOF'
+          /* td-diag: tiny error catcher for old tablets. Shows a small red "!" button ONLY when a script error happens.
+             Tap it to read the last errors (and tap "Close" to hide). Stored in sessionStorage only (never in app data / exports). */
+          (function () {
+            var W = window, errs = [], btn = null, box = null;
+            function save() { try { W.sessionStorage.setItem('td_diag', JSON.stringify(errs.slice(-30))); } catch (e) {} }
+            function ui() {
+              if (!document.body) return;
+              if (!btn) {
+                btn = document.createElement('div');
+                btn.id = 'td-diag-btn';
+                btn.style.cssText = 'position:fixed;left:4px;bottom:4px;width:26px;height:26px;line-height:26px;text-align:center;border-radius:13px;background:#d32f2f;color:#fff;font:bold 15px sans-serif;z-index:2147483647;opacity:.55;';
+                btn.textContent = '!';
+                btn.onclick = function () {
+                  if (box) { box.parentNode.removeChild(box); box = null; return; }
+                  box = document.createElement('div');
+                  box.style.cssText = 'position:fixed;left:4px;bottom:36px;right:4px;max-height:60%;overflow:auto;background:#fff;color:#900;border:2px solid #d32f2f;padding:8px;font:12px monospace;z-index:2147483647;white-space:pre-wrap;';
+                  box.textContent = 'Errors (' + errs.length + '):\n\n' + errs.slice(-12).join('\n\n') + '\n\n[tap red ! again to close]';
+                  document.body.appendChild(box);
+                };
+                document.body.appendChild(btn);
+              }
+              btn.textContent = errs.length > 9 ? '9+' : String(errs.length);
+            }
+            function add(s) {
+              errs.push(new Date().toTimeString().slice(0, 8) + ' ' + s);
+              if (errs.length > 60) errs.shift();
+              save(); ui();
+            }
+            W.addEventListener('error', function (e) {
+              if (e && e.target && e.target !== W && e.target.tagName) { add('LOAD ' + (e.target.src || e.target.href || e.target.tagName)); return; }
+              add((e.message || 'error') + ' @' + String(e.filename || '').split('/').pop() + ':' + (e.lineno || 0) + ':' + (e.colno || 0));
+            }, true);
+            W.addEventListener('unhandledrejection', function (e) { add('PROMISE ' + (e.reason && (e.reason.stack || e.reason.message) || e.reason)); });
+            W.tdDiagErrors = function () { return errs.slice(); };
+            if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', ui); else ui();
+          })();
+          EOF
+
           cat > dist-old/td-tablet.js <<'EOF'
           /* td-tablet: the app's "Android" code path is written for phones (settings panel = 92% of the screen and it covers the gear button).
              On tablets (wide screens) this keeps the panel at about one third of the screen, keeps the gear button visible next to it,
@@ -611,6 +700,21 @@ jobs:
           const require = createRequire(path.resolve('package.json'));
           const esbuild = require('esbuild');
 
+          const TD_TARGET = process.env.TD_TARGET || 'chrome53';
+          // esbuild cannot lower destructuring / async for Chromium < 51 (Crosswalk 19 = Chromium 49 on Android 4.0.4).
+          // For such targets: esbuild first (chrome53), then TypeScript turns everything into plain ES5.
+          const TD_VER = parseInt(TD_TARGET.replace(/\D/g, ''), 10) || 53;
+          const NEED_ES5 = TD_VER < 51;
+          const ESB_TARGET = NEED_ES5 ? 'chrome53' : TD_TARGET;
+          const ts = NEED_ES5 ? require('typescript') : null;
+          function downlevel(code) {
+            if (!NEED_ES5) return code;
+            try {
+              const opts = { target: ts.ScriptTarget.ES5, allowJs: true, downlevelIteration: true, newLine: ts.NewLineKind.LineFeed, alwaysStrict: false, strict: false, noImplicitUseStrict: true };
+              if (parseInt(ts.version.split('.')[0], 10) >= 6) opts.ignoreDeprecations = '6.0';
+              return ts.transpileModule(code, { fileName: 'x.js', compilerOptions: opts }).outputText;
+            } catch (e) { log('ES5 conversion failed (kept as it is):', String(e.message).slice(0, 120)); return code; }
+          }
           const REPORT = [];
           const log = (...a) => { const s = a.join(' '); console.log(s); REPORT.push(s); };
 
@@ -641,7 +745,7 @@ jobs:
             });
           }
 
-          const SKIP = ['td-polyfills.js', 'td-shim.js', 'td-cssfix.js', 'td-cssfix-run.js', 'td-tablet.js'];
+          const SKIP = ['td-polyfills.js', 'td-shim.js', 'td-cssfix.js', 'td-cssfix-run.js', 'td-diag.js', 'td-tablet.js'];
 
           // ---- small safe source fixes (applied only if the exact text is found in the bundled app) ----
           const SOURCE_PATCHES = [
@@ -673,13 +777,13 @@ jobs:
           function bundleFile(p) {
             for (let attempt = 0; attempt < 8; attempt++) {
               try {
-                esbuild.buildSync({ entryPoints: [p], bundle: true, format: 'iife', target: 'chrome53', outfile: p + '.tmp', logLevel: 'silent', charset: 'utf8' });
+                esbuild.buildSync({ entryPoints: [p], bundle: true, format: 'iife', target: ESB_TARGET, outfile: p + '.tmp', logLevel: 'silent', charset: 'utf8' });
                 let code = fs.readFileSync(p + '.tmp', 'utf8');
                 fs.unlinkSync(p + '.tmp');
                 for (const [re, to, what] of SOURCE_PATCHES) {
                   if (re.test(code)) { code = code.replace(re, to); log('source patch applied:', what); }
                 }
-                fs.writeFileSync(p, fixInset(code));
+                fs.writeFileSync(p, fixInset(downlevel(code)));
                 return true;
               } catch (e) {
                 const msgs = (e.errors || []).map((x) => x.text || String(x));
@@ -705,6 +809,24 @@ jobs:
           const f = 'dist-old/index.html';
           let html = fs.readFileSync(f, 'utf8');
           html = fixInset(html);
+
+          // ---- files that index.html links to but that are not at that place in the repo (e.g. assets/styles.css lives in src/) ----
+          {
+            const linkRe = /<(?:link|script|img|source|audio)\b[^>]*?\b(?:href|src)\s*=\s*["']([^"'#?]+)["']/gi;
+            let lm;
+            while ((lm = linkRe.exec(html))) {
+              const ref = lm[1];
+              if (/^([a-z]+:)?\/\//i.test(ref) || /^(data|blob|javascript):/i.test(ref) || ref.startsWith('/') || /^td-/.test(path.basename(ref))) continue;
+              const dest = path.join('dist-old', ref);
+              if (fs.existsSync(dest) || !/\.(css|js|mjs|png|jpe?g|gif|svg|webp|ico|mp3|ogg|wav|woff2?|ttf|json)$/i.test(ref)) continue;
+              const found = findInRepo(path.basename(ref));
+              if (found) {
+                fs.mkdirSync(path.dirname(dest), { recursive: true });
+                fs.copyFileSync(found, dest);
+                log('WARNING:', ref, 'was missing at that place -> copied from', found);
+              } else if (!/main\.js$/i.test(ref)) log('WARNING: linked file not found anywhere in the repo:', ref);
+            }
+          }
 
           const entries = new Set();
           const srcRe = /<script\b([^>]*?)\bsrc\s*=\s*["']([^"']+)["']([^>]*)>\s*<\/script>/gi;
@@ -739,8 +861,8 @@ jobs:
               else if (p.endsWith('.css')) fs.writeFileSync(p, fixCss(fixInset(fs.readFileSync(p, 'utf8'))));
               else if (p.endsWith('.js') && !SKIP.includes(n) && !entries.has(path.resolve(p))) {
                 try {
-                  const r = esbuild.transformSync(fixInset(fs.readFileSync(p, 'utf8')), { target: 'chrome53', loader: 'js' });
-                  fs.writeFileSync(p, r.code);
+                  const r = esbuild.transformSync(fixInset(fs.readFileSync(p, 'utf8')), { target: ESB_TARGET, loader: 'js' });
+                  fs.writeFileSync(p, downlevel(r.code));
                 } catch (e) {
                   log('external js NOT converted:', p, String(e.message).split('\n')[0]);
                 }
@@ -758,9 +880,9 @@ jobs:
             if (!code.trim()) return m;
             if (/\btype\s*=\s*["'](?!module|text\/javascript)/i.test(attrs)) return m;
             try {
-              const r = esbuild.transformSync(code, { target: 'chrome53', loader: 'js' });
+              const r = esbuild.transformSync(code, { target: ESB_TARGET, loader: 'js' });
               ok++;
-              return '<script' + attrs.replace(/\s+type=["']module["']/i, '') + '>' + r.code.replace(/<\/script/gi, '<\\/script') + '</script>';
+              return '<script' + attrs.replace(/\s+type=["']module["']/i, '') + '>' + downlevel(r.code).replace(/<\/script/gi, '<\\/script') + '</script>';
             } catch (e) {
               bad++;
               log('inline script NOT converted (left as it is, same as before):', code.trim().split('\n').slice(0, 2).join(' ').slice(0, 90), '=>', String(e.message).split('\n').slice(1, 2).join(' '));
@@ -769,12 +891,16 @@ jobs:
           });
           html = html.replace(/<link[^>]*rel=["']modulepreload["'][^>]*>/gi, '');
           html = html.replace(/\scrossorigin(=(["'])[^"']*\2)?/gi, '');     // crossorigin breaks file:// loading
-          html = html.replace(/<head([^>]*)>/i, '<head$1><script src="./td-polyfills.js"></script><script src="./td-shim.js"></script><script src="./td-cssfix.js"></script><script src="./td-cssfix-run.js"></script>');
+          html = html.replace(/<head([^>]*)>/i, '<head$1><script src="./td-polyfills.js"></script><script src="./td-shim.js"></script><script src="./td-cssfix.js"></script><script src="./td-cssfix-run.js"></script><script src="./td-diag.js"></script>');
           // tablet helper runs LAST (deferred scripts run in document order, so after main.js)
           const endIdx = html.toLowerCase().lastIndexOf('</html>');
           const tag = '<script defer src="./td-tablet.js"></script>';
           html = endIdx >= 0 ? html.slice(0, endIdx) + tag + html.slice(endIdx) : html + tag;
           fs.writeFileSync(f, html);
+          if (NEED_ES5) {
+            for (const n of SKIP) { const p = path.join('dist-old', n); if (fs.existsSync(p)) fs.writeFileSync(p, downlevel(fs.readFileSync(p, 'utf8'))); }
+            log('ES5 conversion (TypeScript) applied for target ' + TD_TARGET);
+          }
 
           log('inline scripts converted: ' + ok + ', failed: ' + bad);
           if (bad > 0) log('WARNING: some inline scripts could not be converted (see messages above)');
@@ -804,7 +930,7 @@ jobs:
           rm -rf legacy-build legacy-output
           mkdir -p legacy-build/app/src/main/java/com/gchgch/clock/legacy legacy-build/app/src/main/assets/www legacy-build/app/libs legacy-output
           cp -r dist-old/. legacy-build/app/src/main/assets/www/
-          cp /tmp/xwalk-libs/xwalk_core_library-23.53.589.4.aar legacy-build/app/libs/
+          cp /tmp/xwalk-libs/xwalk_core_library.aar legacy-build/app/libs/xwalk_core_library.aar
 
           cat > legacy-build/settings.gradle <<'EOF'
           pluginManagement {
@@ -852,7 +978,7 @@ jobs:
             lint { abortOnError false; checkReleaseBuilds false }
           }
           dependencies {
-            implementation(name: 'xwalk_core_library-23.53.589.4', ext: 'aar')
+            implementation(name: 'xwalk_core_library', ext: 'aar')
           }
           EOF
 
@@ -896,14 +1022,11 @@ jobs:
           import android.content.Context;
           import android.content.DialogInterface;
           import android.content.Intent;
-          import android.graphics.Color;
           import android.os.Bundle;
           import android.os.Environment;
           import android.os.PowerManager;
           import android.util.Base64;
           import android.view.WindowManager;
-          import android.widget.ScrollView;
-          import android.widget.TextView;
           import android.widget.Toast;
 
           import org.json.JSONObject;
@@ -915,8 +1038,6 @@ jobs:
           import java.io.File;
           import java.io.FileInputStream;
           import java.io.FileOutputStream;
-          import java.io.PrintWriter;
-          import java.io.StringWriter;
           import java.util.ArrayList;
           import java.util.Collections;
           import java.util.Comparator;
@@ -931,7 +1052,14 @@ jobs:
               @Override
               protected void onCreate(Bundle state) {
                   super.onCreate(state);
-                  // wall-clock tablet: keep the screen on and the CPU awake so alarms ring on time
+                  // IMPORTANT: this part is exactly the original, known-working start order (do not add anything before the XWalkView is created)
+                  XWalkPreferences.setValue(XWalkPreferences.ALLOW_UNIVERSAL_ACCESS_FROM_FILE, true);
+                  web = new XWalkView(this, this);
+                  web.addJavascriptInterface(new Bridge(), "TdBridge");
+                  setContentView(web);
+                  web.load("file:///android_asset/www/index.html", null);
+
+                  // extras AFTER the engine is running; each one is optional and can never stop the app
                   try { getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON); } catch (Throwable t) { }
                   try {
                       PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
@@ -939,40 +1067,10 @@ jobs:
                       wake.setReferenceCounted(false);
                       wake.acquire();
                   } catch (Throwable t) { }
-
-                  try {
-                      XWalkPreferences.setValue(XWalkPreferences.ALLOW_UNIVERSAL_ACCESS_FROM_FILE, true);
-                      try { XWalkPreferences.setValue(XWalkPreferences.REMOTE_DEBUGGING, true); } catch (Throwable t) { }
-                      web = new XWalkView(this, this);
-                      // alarm melody must start without a finger touch (no user gesture) -> allow it (reflection: works on every Crosswalk 23 build)
-                      try {
-                          Object st = web.getClass().getMethod("getSettings").invoke(web);
-                          st.getClass().getMethod("setMediaPlaybackRequiresUserGesture", boolean.class).invoke(st, false);
-                      } catch (Throwable t) { }
-                      web.addJavascriptInterface(new Bridge(), "TdBridge");
-                      setContentView(web);
-                      web.load("file:///android_asset/www/index.html", null);
-                  } catch (Throwable t) {
-                      showFatal(t);
-                  }
-              }
-
-              /** Instead of a silent crash / white screen: print the real reason on the screen (readable on the tablet). */
-              private void showFatal(Throwable t) {
-                  StringWriter sw = new StringWriter();
-                  t.printStackTrace(new PrintWriter(sw));
-                  TextView tv = new TextView(this);
-                  tv.setText("Clock could not start the browser engine (Crosswalk).\n\n"
-                          + "Device: " + android.os.Build.MANUFACTURER + " " + android.os.Build.MODEL
-                          + ", Android " + android.os.Build.VERSION.RELEASE + ", ABI " + android.os.Build.CPU_ABI + "\n\n"
-                          + sw.toString());
-                  tv.setTextColor(Color.WHITE);
-                  tv.setBackgroundColor(Color.parseColor("#7a0000"));
-                  tv.setTextSize(13);
-                  tv.setPadding(16, 16, 16, 16);
-                  ScrollView sv = new ScrollView(this);
-                  sv.addView(tv);
-                  setContentView(sv);
+                  try {   // alarm melody must start without a finger touch
+                      Object st = web.getClass().getMethod("getSettings").invoke(web);
+                      st.getClass().getMethod("setMediaPlaybackRequiresUserGesture", boolean.class).invoke(st, false);
+                  } catch (Throwable t) { }
               }
 
               @Override protected void onPause() { super.onPause(); /* timers are NOT paused: an alarm must still ring if the app is in the background */ }
@@ -1095,8 +1193,8 @@ jobs:
 
           APK=app/build/outputs/apk/debug/app-debug.apk
           APKSIGNER="$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)"
-          "$APKSIGNER" sign --min-sdk-version 15 --ks /tmp/legacy.p12 --ks-key-alias "$CLOCK_KS_ALIAS" --ks-pass pass:"$CLOCK_KS_PASS" --key-pass pass:"$CLOCK_KS_PASS" --out ../legacy-output/clock-android-4.0.4.apk "$APK"
-          "$APKSIGNER" verify --min-sdk-version 15 --verbose --print-certs ../legacy-output/clock-android-4.0.4.apk | tee /tmp/verify.txt
+          "$APKSIGNER" sign --min-sdk-version 15 --ks /tmp/legacy.p12 --ks-key-alias "$CLOCK_KS_ALIAS" --ks-pass pass:"$CLOCK_KS_PASS" --key-pass pass:"$CLOCK_KS_PASS" --out ../legacy-output/${TD_APK}.apk "$APK"
+          "$APKSIGNER" verify --min-sdk-version 15 --verbose --print-certs ../legacy-output/${TD_APK}.apk | tee /tmp/verify.txt
 
           GOT="$(grep -m1 'certificate SHA-256 digest' /tmp/verify.txt | sed 's/.*: //' | tr -d ' :' | tr 'A-F' 'a-f')"
           echo "APK certificate SHA-256: $GOT"
@@ -1107,13 +1205,13 @@ jobs:
       - name: Upload Separate Legacy APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: clock-android-4.0.4
-          path: legacy-output/clock-android-4.0.4.apk
+          name: ${{ matrix.apk }}
+          path: legacy-output/${{ matrix.apk }}.apk
 
       - name: Upload build report (what was bundled / converted)
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: clock-android-4.0.4-build-report
+          name: ${{ matrix.apk }}-build-report
           path: build-report.txt
           if-no-files-found: ignore
