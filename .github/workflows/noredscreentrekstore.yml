@@ -5,10 +5,12 @@ name: Build APK - Android 4.0.4 Legacy Tablet
 # browser engine (Chromium 53) + your web app, converted for that engine (grid -> flex, new JS syntax -> old, polyfills).
 # Same artifact name as before: clock-android-4.0.4
 #
-# v3: TWO APKs are built from this one file (matrix below). Bravis keeps working exactly as before (artifact clock-android-4.0.4).
-#     NEW artifact clock-trekstore-android-4.0.4 is for the TrekStor SurfTab (Android 4.0.4): it uses Crosswalk 19 (Chromium 49),
-#     because Crosswalk 23 needs android.view.Choreographer (Android 4.1+) and crashes on 4.0.4. For that old engine the web app is
-#     additionally converted to plain ES5 (TypeScript). If the Trekstore build fails, the Bravis build is NOT affected.
+# v4: TWO APKs are built from this one file (matrix below); one failing never stops the other.
+#     - Bravis / Android 4.1+ : Crosswalk 23 (Chromium 53), artifact clock-android-4.0.4  (works, unchanged).
+#     - Trekstore / Android 4.0.4: artifact clock-trekstore-firefox-launcher. Crosswalk 23 crashes on 4.0.4 (needs
+#       android.view.Choreographer = Android 4.1) and Crosswalk 19 can no longer be downloaded, so this APK is a small launcher:
+#       it copies the converted clock to /sdcard/ClockLegacy and opens it in Firefox 55.0.2 (the last official Firefox for
+#       Android 4.0; supports CSS variables, grid, flexbox, async/await). Install Firefox 55.0.2 on that tablet first.
 # v2 changes (everything that worked before is kept):
 #  1. The app's <script type="module" src="assets/main.js"> was only RENAMED to a normal script. main.js imports app.js
 #     (import/export) -> a normal script cannot do that, so ALL of app.js (week table, clock hands, alarms, settings) never ran on
@@ -29,8 +31,9 @@ jobs:
     runs-on: ubuntu-22.04
     # Two independent builds from the same source (one failing never stops the other):
     #  bravis    = Crosswalk 23 (Chromium 53) for Android 4.1+ / 5.x  (Bravis NB 102, Android 5.1.1)  -> artifact clock-android-4.0.4  (UNCHANGED)
-    #  trekstore = Crosswalk 19 (Chromium 49) for Android 4.0.x       (TrekStor SurfTab ST70104-1)    -> artifact clock-trekstore-android-4.0.4
-    #  Crosswalk 20+ dropped Android 4.0 (it needs android.view.Choreographer = Android 4.1), Crosswalk 19 is the last one that runs on 4.0.4.
+    #  firefox   = small launcher APK for Android 4.0.x (TrekStor SurfTab ST70104-1)             -> artifact clock-trekstore-firefox-launcher
+    #  Crosswalk cannot run on Android 4.0.4 (Crosswalk 20+ needs Android 4.1, Crosswalk 19 can no longer be downloaded). Firefox 55.0.2 is the
+    #  last browser from Mozilla for Android 4.0 and it supports CSS variables, grid, flexbox, async/await: the clock runs in it.
     strategy:
       fail-fast: false
       matrix:
@@ -40,10 +43,10 @@ jobs:
             target: chrome53
             xwalk: 23.53.589.4
             experimental: false
-          - variant: trekstore
-            apk: clock-trekstore-android-4.0.4
-            target: chrome49
-            xwalk: 19.49.514.5
+          - variant: firefox
+            apk: clock-trekstore-firefox-launcher
+            target: firefox55
+            xwalk: none
             experimental: true
     continue-on-error: ${{ matrix.experimental }}
 
@@ -79,7 +82,8 @@ jobs:
         with:
           gradle-version: 8.4
 
-      - name: Download Crosswalk AAR (23 for Bravis / 19 for Trekstore)
+      - name: Download Crosswalk AAR (Bravis only)
+        if: matrix.variant == 'bravis'
         run: |
           mkdir -p /tmp/xwalk-libs
           OUT=/tmp/xwalk-libs/xwalk_core_library.aar
@@ -89,20 +93,66 @@ jobs:
             echo "Downloading Crosswalk 23.53.589.4 from GitHub mirror..."
             curl -f -L --retry 3 --retry-delay 5 -o "$OUT" "$URL"
           else
-            # Android 4.0.4 needs Crosswalk 19 (Chromium 49). Try the official Crosswalk maven first, then mirrors.
-            MAVEN="https://download.01.org/crosswalk/releases/crosswalk/android/maven2/org/xwalk/xwalk_core_library"
-            VERS="19.49.514.5 19.49.514.4 19.49.514.3 19.49.514.2 19.49.514.1 19.49.514.0"
-            DISC="$(curl -fsL --retry 2 "$MAVEN/maven-metadata.xml" 2>/dev/null | grep -o '<version>19\.[0-9.]*</version>' | sed 's/<[^>]*>//g' | sort -Vr | tr '\n' ' ' || true)"
-            echo "Versions 19.x listed by the Crosswalk maven: ${DISC:-none (listing not available)}"
-            for V in $DISC $VERS; do
-              for URL in "$MAVEN/$V/xwalk_core_library-$V.aar" "https://github.com/nviswanathan/xwalk_core_library/raw/master/xwalk_core_library-$V.aar"; do
-                echo "Trying $URL"
-                if curl -fsL --retry 2 --retry-delay 3 -o "$OUT" "$URL" && unzip -tq "$OUT" >/dev/null 2>&1; then
-                  echo "Downloaded Crosswalk $V"; break 2
-                fi
-                rm -f "$OUT"
-              done
+            # Android 4.0.4 needs Crosswalk 19 (= Chromium 49): the last Crosswalk that runs on Android 4.0.
+            # The official server is gone/unreliable, so several sources are tried and EVERY candidate is checked:
+            # it is only accepted if its browser engine really is Chromium 49 (printed in this log).
+            V=19.49.514.5
+            OFFICIAL="https://download.01.org/crosswalk/releases/crosswalk/android/maven2/org/xwalk/xwalk_core_library/$V/xwalk_core_library-$V.aar"
+            accept() {
+              f="$1"
+              unzip -tq "$f" >/dev/null 2>&1 || { echo "  not a valid AAR: $f"; return 1; }
+              n="$(basename "$f")"; m=""
+              case "$n" in *19.49.*) m=49;; esac
+              if [ -z "$m" ]; then m="$(unzip -p "$f" 'jni/armeabi-v7a/libxwalkcore.so' 2>/dev/null | strings -n 8 | grep -o -m1 'Chrome/[0-9]*' | head -n 1 | sed 's#Chrome/##' || true)"; fi
+              echo "  candidate $n ($(du -h "$f" | cut -f1)): Chromium ${m:-unknown}"
+              if [ "$m" = "49" ]; then cp "$f" "$OUT"; return 0; fi
+              return 1
+            }
+            FOUND=0
+            # 1) a file you put into your repository (any xwalk*.aar outside node_modules)
+            for f in $(find . -path ./node_modules -prune -o -type f -iname '*xwalk*.aar' -print 2>/dev/null | head -n 5); do
+              echo "Checking repository file $f"
+              if accept "$f"; then FOUND=1; break; fi
             done
+            # 2) direct downloads
+            if [ "$FOUND" = 0 ]; then
+              echo "HTTP status of the official Crosswalk server: $(curl -s -o /dev/null -L -w '%{http_code}' --max-time 30 "$OFFICIAL" || echo no-connection)"
+              for URL in \
+                "$OFFICIAL" \
+                "http://download.01.org/crosswalk/releases/crosswalk/android/maven2/org/xwalk/xwalk_core_library/$V/xwalk_core_library-$V.aar" \
+                "https://web.archive.org/web/2020id_/$OFFICIAL" \
+                "https://web.archive.org/web/2018id_/$OFFICIAL" \
+                "https://github.com/sybarisdev/crosswalk-files/raw/main/xwalk_core_library.aar" \
+                "https://github.com/wesley-fly/crosswalk-webrtc/raw/master/app/libs/xwalk_core_library.aar"; do
+                echo "Trying $URL"
+                rm -f /tmp/cand.aar
+                if curl -fsL --retry 2 --retry-delay 3 --max-time 900 -o /tmp/cand.aar "$URL"; then
+                  if accept /tmp/cand.aar; then FOUND=1; break; fi
+                else
+                  echo "  download failed"
+                fi
+              done
+            fi
+            # 3) old npm packages that ship Crosswalk AARs inside (the npm registry keeps every old version)
+            if [ "$FOUND" = 0 ]; then
+              mkdir -p /tmp/npmscan
+              for PKG in react-native-webview-crosswalk react-native-crosswalk-android react-native-webkit-webview react-native-webkit-webview-dotan; do
+                VERS="$(cd /tmp/npmscan && npm view "$PKG" versions --json 2>/dev/null | tr -d '[]" \n' | tr ',' ' ' || true)"
+                echo "npm package $PKG versions: ${VERS:-none}"
+                for PV in $VERS; do
+                  rm -rf /tmp/npmscan/package /tmp/npmscan/*.tgz
+                  (cd /tmp/npmscan && npm pack "$PKG@$PV" --silent >/dev/null 2>&1 && tar -xzf ./*.tgz) || continue
+                  for f in $(find /tmp/npmscan/package -iname '*.aar' 2>/dev/null); do
+                    echo "Checking $PKG@$PV: $(basename "$f")"
+                    if accept "$f"; then FOUND=1; break; fi
+                  done
+                  if [ "$FOUND" = 1 ]; then break 2; fi
+                done
+              done
+            fi
+            if [ "$FOUND" = 0 ]; then
+              echo "::error::Crosswalk 19 (Chromium 49) was not found in any source. See the list of candidates above."
+            fi
           fi
           [ -s "$OUT" ] || { echo "Could not download the Crosswalk AAR for variant $TD_VARIANT"; exit 1; }
           ls -lh "$OUT"
@@ -704,7 +754,7 @@ jobs:
           // esbuild cannot lower destructuring / async for Chromium < 51 (Crosswalk 19 = Chromium 49 on Android 4.0.4).
           // For such targets: esbuild first (chrome53), then TypeScript turns everything into plain ES5.
           const TD_VER = parseInt(TD_TARGET.replace(/\D/g, ''), 10) || 53;
-          const NEED_ES5 = TD_VER < 51;
+          const NEED_ES5 = /^chrome/.test(TD_TARGET) && TD_VER < 51;
           const ESB_TARGET = NEED_ES5 ? 'chrome53' : TD_TARGET;
           const ts = NEED_ES5 ? require('typescript') : null;
           function downlevel(code) {
@@ -924,6 +974,7 @@ jobs:
           $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "platforms;android-34" "build-tools;34.0.0" > /dev/null 2>&1 || true
 
       - name: Create native shell project (Android 4.0, Crosswalk)
+        if: matrix.variant == 'bravis'
         run: |
           VC=$(( $(date +%s) / 60 ))
           echo "$VC" > /tmp/vc.txt
@@ -1178,6 +1229,184 @@ jobs:
                   @JavascriptInterface
                   public void pickJson() {
                       runOnUiThread(new Runnable() { public void run() { showPicker(); } });
+                  }
+              }
+          }
+          EOF
+
+      - name: Create launcher project (Android 4.0, opens Firefox 55)
+        if: matrix.variant == 'firefox'
+        run: |
+          VC=$(( $(date +%s) / 60 ))
+          echo "$VC" > /tmp/vc.txt
+          rm -rf legacy-build legacy-output
+          mkdir -p legacy-build/app/src/main/java/com/gchgch/clock/legacy legacy-build/app/src/main/assets/www legacy-output
+          cp -r dist-old/. legacy-build/app/src/main/assets/www/
+
+          cat > legacy-build/settings.gradle <<'EOF'
+          pluginManagement {
+            repositories { google(); mavenCentral(); gradlePluginPortal() }
+          }
+          dependencyResolutionManagement {
+            repositoriesMode.set(RepositoriesMode.PREFER_SETTINGS)
+            repositories { google(); mavenCentral() }
+          }
+          rootProject.name = 'ClockLegacy'
+          include ':app'
+          EOF
+
+          cat > legacy-build/build.gradle <<'EOF'
+          plugins { id 'com.android.application' version '8.1.4' apply false }
+          EOF
+
+          cat > legacy-build/gradle.properties <<'EOF'
+          org.gradle.jvmargs=-Xmx3g
+          android.useAndroidX=false
+          EOF
+
+          cat > legacy-build/app/build.gradle <<'EOF'
+          plugins { id 'com.android.application' }
+          def vc = (project.findProperty('VC') ?: '1') as int
+          android {
+            namespace 'com.gchgch.clock.legacy'
+            compileSdk 34
+            defaultConfig {
+              applicationId 'com.gchgch.clock.legacy'
+              minSdk 15
+              targetSdk 22
+              versionCode vc
+              versionName "1.0." + vc + "-firefox"
+            }
+            compileOptions {
+              sourceCompatibility JavaVersion.VERSION_1_8
+              targetCompatibility JavaVersion.VERSION_1_8
+            }
+            lint { abortOnError false; checkReleaseBuilds false }
+          }
+          EOF
+
+          cat > legacy-build/app/src/main/AndroidManifest.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+            <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" />
+            <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" />
+            <application
+                android:label="Clock"
+                android:allowBackup="true">
+              <activity
+                  android:name=".MainActivity"
+                  android:exported="true"
+                  android:label="Clock"
+                  android:theme="@android:style/Theme.Translucent.NoTitleBar">
+                <intent-filter>
+                  <action android:name="android.intent.action.MAIN" />
+                  <category android:name="android.intent.category.LAUNCHER" />
+                </intent-filter>
+              </activity>
+            </application>
+          </manifest>
+          EOF
+
+          cat > legacy-build/app/src/main/java/com/gchgch/clock/legacy/MainActivity.java <<'EOF'
+          package com.gchgch.clock.legacy;
+
+          import android.app.Activity;
+          import android.app.AlertDialog;
+          import android.content.ActivityNotFoundException;
+          import android.content.DialogInterface;
+          import android.content.Intent;
+          import android.content.res.AssetManager;
+          import android.net.Uri;
+          import android.os.Bundle;
+          import android.os.Environment;
+
+          import java.io.File;
+          import java.io.FileOutputStream;
+          import java.io.InputStream;
+          import java.io.OutputStream;
+
+          /** Copies the clock web app to /sdcard/ClockLegacy and opens it in Firefox 55 (the last Firefox for Android 4.0). */
+          public class MainActivity extends Activity {
+              private static final String[] FIREFOX = { "org.mozilla.firefox", "org.mozilla.firefox_beta", "org.mozilla.fennec_aurora" };
+
+              @Override
+              protected void onCreate(Bundle state) {
+                  super.onCreate(state);
+                  File dir = new File(Environment.getExternalStorageDirectory(), "ClockLegacy");
+                  try {
+                      prepare(dir);
+                  } catch (Throwable t) {
+                      ask("The clock files could not be copied to the tablet storage:\n" + t, null);
+                      return;
+                  }
+                  Uri uri = Uri.fromFile(new File(dir, "index.html"));
+                  for (String pkg : FIREFOX) {
+                      try {
+                          Intent i = new Intent(Intent.ACTION_VIEW);
+                          i.setDataAndType(uri, "text/html");
+                          i.setPackage(pkg);
+                          i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                          startActivity(i);
+                          finish();
+                          return;
+                      } catch (ActivityNotFoundException e) {
+                          // try the next package name
+                      }
+                  }
+                  ask("Firefox is not installed.\n\nInstall Firefox 55.0.2 for Android (the last version for Android 4.0), then tap this Clock icon again.\n\nThe clock itself is already copied to:\n" + dir.getAbsolutePath() + "/index.html", uri);
+              }
+
+              private void ask(String msg, final Uri uri) {
+                  AlertDialog.Builder b = new AlertDialog.Builder(this)
+                      .setMessage(msg)
+                      .setCancelable(false)
+                      .setPositiveButton("OK", new DialogInterface.OnClickListener() {
+                          public void onClick(DialogInterface d, int w) { finish(); }
+                      });
+                  if (uri != null) {
+                      b.setNeutralButton("Open in another browser", new DialogInterface.OnClickListener() {
+                          public void onClick(DialogInterface d, int w) {
+                              try {
+                                  Intent i = new Intent(Intent.ACTION_VIEW);
+                                  i.setDataAndType(uri, "text/html");
+                                  startActivity(i);
+                              } catch (Throwable t) { }
+                              finish();
+                          }
+                      });
+                  }
+                  b.show();
+              }
+
+              private void prepare(File dir) throws Exception {
+                  int vc = getPackageManager().getPackageInfo(getPackageName(), 0).versionCode;
+                  File marker = new File(dir, ".version");
+                  if (new File(dir, "index.html").exists() && marker.exists()) {
+                      java.io.BufferedReader r = new java.io.BufferedReader(new java.io.FileReader(marker));
+                      String s = r.readLine();
+                      r.close();
+                      if (String.valueOf(vc).equals(s)) return;
+                  }
+                  dir.mkdirs();
+                  copyAssets(getAssets(), "www", dir);
+                  FileOutputStream o = new FileOutputStream(marker);
+                  o.write(String.valueOf(vc).getBytes("UTF-8"));
+                  o.close();
+              }
+
+              private void copyAssets(AssetManager am, String path, File dst) throws Exception {
+                  String[] list = am.list(path);
+                  if (list != null && list.length > 0) {
+                      dst.mkdirs();
+                      for (String n : list) copyAssets(am, path + "/" + n, new File(dst, n));
+                  } else {
+                      InputStream in = am.open(path);
+                      OutputStream out = new FileOutputStream(dst);
+                      byte[] buf = new byte[16384];
+                      int n;
+                      while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+                      out.close();
+                      in.close();
                   }
               }
           }
