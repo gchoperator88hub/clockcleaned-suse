@@ -42,11 +42,13 @@ jobs:
             apk: clock-android-4.0.4
             target: chrome53
             xwalk: 23.53.589.4
+            keepgrid: '0'
             experimental: false
           - variant: firefox
             apk: clock-trekstore-firefox-launcher
             target: firefox55
             xwalk: none
+            keepgrid: '1'
             experimental: true
     continue-on-error: ${{ matrix.experimental }}
 
@@ -55,6 +57,7 @@ jobs:
       TD_APK: ${{ matrix.apk }}
       TD_TARGET: ${{ matrix.target }}
       TD_XWALK: ${{ matrix.xwalk }}
+      TD_KEEP_GRID: ${{ matrix.keepgrid }}
       ELECTRON_SKIP_BINARY_DOWNLOAD: 1
       # PERMANENT signing identity of the legacy app (written here once, never changes -> updates install over the old app)
       CLOCK_KS_B64: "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"
@@ -467,6 +470,10 @@ jobs:
             }
 
 
+            /* Browsers with real CSS grid (Firefox 55): keep display:grid as it is, only add grid-gap aliases */
+            var KEEP_GRID = (typeof window !== 'undefined' && window.TD_KEEP_GRID === true) ||
+                            (typeof process !== 'undefined' && process.env && process.env.TD_KEEP_GRID === '1');
+
             /* ---- min() / max() / clamp() are unknown to Chromium 53: write a plain fallback declaration before them ---- */
             function matchParen(s, i) {          // i = index of '('
               var d = 0, q = '', c, j;
@@ -534,12 +541,16 @@ jobs:
                 var d = order[i];
                 if (d.raw !== undefined) { out.push(d.raw); continue; }
                 if (d.p && /(^|[^a-zA-Z0-9_-])(min|max|clamp)\(/i.test(d.v)) { var mmf = mmDecls(d.p, d.v); if (mmf) for (var mi = 0; mi < mmf.length; mi++) out.push(mmf[mi]); }
-                if (d.p === 'display' && isGrid) { out.push('display:' + (disp === 'inline-grid' ? 'inline-flex' : 'flex') + ';flex-wrap:wrap;align-content:flex-start'); continue; }
+                if (d.p === 'display' && isGrid && !KEEP_GRID) { out.push('display:' + (disp === 'inline-grid' ? 'inline-flex' : 'flex') + ';flex-wrap:wrap;align-content:flex-start'); continue; }
                 if (d.p === 'inset') { var ex = expandInset(d.v.replace(/\s*!important/i, '')); out.push(d.orig); if (ex) out.push(ex.replace(/;/g, (/!important/i.test(d.v) ? ' !important;' : ';')) + (/!important/i.test(d.v) ? ' !important' : '')); continue; }
                 out.push(d.orig);
               }
 
-              if (isGrid || cols || rows) {
+              if (KEEP_GRID && (isGrid || cols || rows)) {
+                if (gap) out.push('grid-gap:' + gap);
+                if (cgap) out.push('grid-column-gap:' + cgap);
+                if (rgap) out.push('grid-row-gap:' + rgap);
+              } else if (isGrid || cols || rows) {
                 var vars = '';
                 if (gx !== null) vars += '--td-gap:' + gx + ';';
                 if (gy !== null) vars += '--td-gapy:' + gy + ';';
@@ -641,6 +652,85 @@ jobs:
               }
             }).observe(document.documentElement, { childList: true, subtree: true, characterData: true });
             document.addEventListener('DOMContentLoaded', function () { scan(document); });
+          })();
+          EOF
+
+          cat > dist-old/td-conic.js <<'EOF'
+          /* td-conic: conic-gradient() exists only in Chrome 69+ / Firefox 83+. The "four seasons" circle and the year-progress ring of the
+             clock are conic gradients, so on old engines they stayed white. Here both rings are painted with a canvas instead and re-painted
+             when a colour / width / angle / size changes. Nothing happens when the browser already supports conic-gradient. */
+          (function () {
+            var W = window, D = document;
+            try {
+              if (!W.TD_FORCE_CONIC && W.CSS && CSS.supports && CSS.supports('background-image', 'conic-gradient(red, blue)')) return;
+            } catch (e) {}
+
+            function cs(el, name, dflt) {
+              var v = '';
+              try { v = W.getComputedStyle(el).getPropertyValue(name) || ''; } catch (e) {}
+              v = String(v).replace(/^\s+|\s+$/g, '');
+              return v || dflt;
+            }
+            function num(v, d) { var n = parseFloat(v); return isNaN(n) ? d : n; }
+
+            function paint(el, thick, segs, extra) {
+              var w = el.offsetWidth, h = el.offsetHeight;
+              if (!w || !h) return;
+              var dpr = Math.min(2, W.devicePixelRatio || 1);
+              var sig = [w, h, thick, dpr, extra].join('|') + JSON.stringify(segs);
+              if (el.__tdConicSig === sig) return;
+              el.__tdConicSig = sig;
+              var c = D.createElement('canvas');
+              c.width = Math.round(w * dpr); c.height = Math.round(h * dpr);
+              var x = c.getContext('2d');
+              if (!x) return;
+              x.scale(dpr, dpr);
+              var cx = w / 2, cy = h / 2, R = Math.min(w, h) / 2, r = Math.max(0, R - thick), i, s, a0, a1;
+              for (i = 0; i < segs.length; i++) {
+                s = segs[i];
+                if (!(s[1] > s[0])) continue;
+                a0 = (s[0] - 90) * Math.PI / 180;
+                a1 = (Math.min(360, s[1] + 0.35) - 90) * Math.PI / 180;       // tiny overlap: no hairline gaps between colours
+                x.beginPath();
+                x.arc(cx, cy, R, a0, a1, false);
+                x.arc(cx, cy, r, a1, a0, true);
+                x.closePath();
+                x.fillStyle = s[2];
+                x.fill();
+              }
+              var st = el.style, url;
+              try { url = c.toDataURL('image/png'); } catch (e) { return; }
+              st.setProperty('background-image', 'url("' + url + '")', 'important');
+              st.setProperty('background-size', '100% 100%', 'important');
+              st.setProperty('background-repeat', 'no-repeat', 'important');
+              st.setProperty('background-color', 'transparent', 'important');
+              st.setProperty('-webkit-mask', 'none', 'important');
+              st.setProperty('mask', 'none', 'important');
+            }
+
+            function seasons(el) {
+              var win = cs(el, '--fs-winter', '#8ecae6'), spr = cs(el, '--fs-spring', '#80b918'),
+                  sum = cs(el, '--fs-summer', '#ffb703'), aut = cs(el, '--fs-autumn', '#e76f51'),
+                  th = num(cs(el, '--fs-thickness', '10px'), 10);
+              paint(el, th, [[0, 60, win], [60, 150, spr], [150, 240, sum], [240, 330, aut], [330, 360, win]], '');
+            }
+            function yearRing(el) {
+              var th = num(cs(el, '--clk-brd-w', '5px'), 5),
+                  ang = Math.max(0, Math.min(360, num(cs(el, '--yrp-v2-angle', '0deg'), 0))),
+                  done = cs(el, '--clk-brd-c', '#6264a7'), rest = cs(el, '--yrp-v2-remaining', '#00dce8');
+              paint(el, th, [[0, ang, done], [ang, 360, rest]], '');
+            }
+
+            function tick() {
+              try {
+                var s = D.getElementById('four-seasons-circle');
+                if (s) seasons(s);
+                var r = D.querySelectorAll('#face .yrp-v2-ring'), i;
+                for (i = 0; i < r.length; i++) yearRing(r[i]);
+              } catch (e) {}
+            }
+            W.setInterval(tick, 400);
+            if (D.readyState === 'loading') D.addEventListener('DOMContentLoaded', tick); else tick();
           })();
           EOF
 
@@ -795,7 +885,7 @@ jobs:
             });
           }
 
-          const SKIP = ['td-polyfills.js', 'td-shim.js', 'td-cssfix.js', 'td-cssfix-run.js', 'td-diag.js', 'td-tablet.js'];
+          const SKIP = ['td-polyfills.js', 'td-shim.js', 'td-cssfix.js', 'td-cssfix-run.js', 'td-diag.js', 'td-tablet.js', 'td-conic.js'];
 
           // ---- small safe source fixes (applied only if the exact text is found in the bundled app) ----
           const SOURCE_PATCHES = [
@@ -941,10 +1031,11 @@ jobs:
           });
           html = html.replace(/<link[^>]*rel=["']modulepreload["'][^>]*>/gi, '');
           html = html.replace(/\scrossorigin(=(["'])[^"']*\2)?/gi, '');     // crossorigin breaks file:// loading
-          html = html.replace(/<head([^>]*)>/i, '<head$1><script src="./td-polyfills.js"></script><script src="./td-shim.js"></script><script src="./td-cssfix.js"></script><script src="./td-cssfix-run.js"></script><script src="./td-diag.js"></script>');
+          const KEEP_GRID_TAG = process.env.TD_KEEP_GRID === '1' ? '<script>window.TD_KEEP_GRID=true;</script>' : '';
+          html = html.replace(/<head([^>]*)>/i, '<head$1>' + KEEP_GRID_TAG + '<script src="./td-polyfills.js"></script><script src="./td-shim.js"></script><script src="./td-cssfix.js"></script><script src="./td-cssfix-run.js"></script><script src="./td-diag.js"></script>');
           // tablet helper runs LAST (deferred scripts run in document order, so after main.js)
           const endIdx = html.toLowerCase().lastIndexOf('</html>');
-          const tag = '<script defer src="./td-tablet.js"></script>';
+          const tag = '<script defer src="./td-tablet.js"></script><script defer src="./td-conic.js"></script>';
           html = endIdx >= 0 ? html.slice(0, endIdx) + tag + html.slice(endIdx) : html + tag;
           fs.writeFileSync(f, html);
           if (NEED_ES5) {

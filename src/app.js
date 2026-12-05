@@ -1048,7 +1048,7 @@ if (dateUnderClock) {
  
  transform:rotate(-${i * 30}deg)
  ${i === currentMonth
- ? `;color:var(--cur-m-clock, #ffcc00);font-size:2.4rem !important;font-weight:900;transform:rotate(-${i * 30}deg) scale(1.45)`
+ ? `;color:var(--cur-m-clock, #ffcc00);font-weight:900;transform:rotate(-${i * 30}deg) scale(1.45)`
  : ""}
  ">
  ${i}
@@ -3993,3 +3993,207 @@ document.addEventListener("DOMContentLoaded", () => {
   document.addEventListener('input', () => setTimeout(syncPanelScrollbar, 30), true);
 })();
 /* ===== END SETTINGS LEFT SCROLLBAR + TAP/CLICK-OUTSIDE CLOSE + MONTH WIDGET FIT ===== */
+
+/* ===== START GEAR BUTTON & SCROLL-NOW BUTTON SETTINGS (CLEAN) ===== */
+(() => {
+  'use strict';
+  if (window.tdGearAndNowBtnSettings) return;
+  window.tdGearAndNowBtnSettings = true;
+
+  const root = document.documentElement;
+  const get = (k, d) => { try { return localStorage.getItem(k) ?? d; } catch (_) { return d; } };
+  const set = (k, v) => { try { localStorage.setItem(k, v); } catch (_) {} };
+
+  const DEF = {
+    'td-gear-size': '56',
+    'td-gear-bg': '#6264a7',
+    'td-gear-c': '#ffffff',
+    'td-sbnow-size': '48'
+  };
+
+  const st = document.createElement('style');
+  st.id = 'td-gear-sbnow-css';
+  st.textContent = `
+    .gear-btn {
+      width: var(--td-gear-size, 56px) !important;
+      height: var(--td-gear-size, 56px) !important;
+      min-width: 0 !important;
+      min-height: 0 !important;
+      font-size: calc(var(--td-gear-size, 56px) * 0.56) !important;
+      background-color: var(--td-gear-bg, #6264a7) !important;
+      color: var(--td-gear-c, #ffffff) !important;
+      display: flex !important;
+      align-items: center !important;
+      justify-content: center !important;
+      padding: 0 !important;
+      touch-action: manipulation !important;
+      cursor: pointer !important;
+    }
+    #sb-now {
+      width: var(--td-sbnow-size, 48px) !important;
+      height: var(--td-sbnow-size, 48px) !important;
+      min-width: 0 !important;
+      min-height: 0 !important;
+      font-size: calc(var(--td-sbnow-size, 48px) * 0.54) !important;
+      background: var(--sb-btn-bg, #6264a7) !important;
+      color: var(--sb-btn-txt, #ffffff) !important;
+      display: flex !important;
+      align-items: center !important;
+      justify-content: center !important;
+      padding: 0 !important;
+      touch-action: manipulation !important;
+      cursor: pointer !important;
+    }
+  `;
+  (document.head || document.documentElement).appendChild(st);
+
+  let applying = false;
+
+  function apply() {
+    if (applying) return;
+    applying = true;
+    try {
+      const gSize = Math.max(24, Number(get('td-gear-size', DEF['td-gear-size'])) || 56);
+      const gBg = get('td-gear-bg', DEF['td-gear-bg']);
+      const gCol = get('td-gear-c', DEF['td-gear-c']);
+      const nSize = Math.max(24, Number(get('td-sbnow-size', DEF['td-sbnow-size'])) || 48);
+
+      root.style.setProperty('--td-gear-size', gSize + 'px');
+      root.style.setProperty('--td-gear-bg', gBg);
+      root.style.setProperty('--td-gear-c', gCol);
+      root.style.setProperty('--td-sbnow-size', nSize + 'px');
+
+      const vv = window.visualViewport;
+      const scale = vv ? (vv.scale || 1) : 1;
+      const left = vv ? vv.offsetLeft : 0;
+      const top = vv ? vv.offsetTop : 0;
+      const width = vv ? vv.width : window.innerWidth;
+      const height = vv ? vv.height : window.innerHeight;
+
+      // 1) Gear button (PC + tablet identical)
+      const gearBtn = document.querySelector('.gear-btn');
+      if (gearBtn) {
+        if (!gearBtn.textContent.trim()) gearBtn.textContent = '⚙';
+        const visualG = Math.max(28, Math.round(gSize / scale));
+        const pad = Math.max(6, Math.round(10 / scale));
+        gearBtn.style.setProperty('width', visualG + 'px', 'important');
+        gearBtn.style.setProperty('height', visualG + 'px', 'important');
+        gearBtn.style.setProperty('font-size', Math.max(16, Math.round(visualG * 0.56)) + 'px', 'important');
+        gearBtn.style.setProperty('padding', '0', 'important');
+        gearBtn.style.setProperty('position', 'fixed', 'important');
+        gearBtn.style.setProperty('right', 'auto', 'important');
+        gearBtn.style.setProperty('bottom', 'auto', 'important');
+        gearBtn.style.setProperty('left', Math.max(0, left + width - visualG - pad) + 'px', 'important');
+        gearBtn.style.setProperty('top', Math.max(0, top + height - visualG - pad) + 'px', 'important');
+        gearBtn.style.setProperty('z-index', '2147483640', 'important');
+      }
+
+      // 2) Scroll-to-current-time button (#sb-now)
+      const sbNow = document.getElementById('sb-now');
+      const sbTrack = document.getElementById('sb-track');
+      const scroller = document.querySelector('.scroller');
+      if (sbNow) {
+        if (!sbNow.textContent.trim()) sbNow.textContent = '⏱';
+        const visualN = Math.max(28, Math.round(nSize / scale));
+        const visibleRight = left + width;
+        sbNow.style.setProperty('width', visualN + 'px', 'important');
+        sbNow.style.setProperty('height', visualN + 'px', 'important');
+        sbNow.style.setProperty('font-size', Math.max(16, Math.round(visualN * 0.54)) + 'px', 'important');
+        sbNow.style.setProperty('padding', '0', 'important');
+        sbNow.style.setProperty('right', 'auto', 'important');
+        sbNow.style.setProperty('left', Math.max(0, visibleRight - visualN - 3 / scale) + 'px', 'important');
+
+        if (sbTrack && scroller) {
+          const r = scroller.getBoundingClientRect();
+          const gap = Math.round(12 / scale);
+          sbTrack.style.top = (r.top + visualN + gap) + 'px';
+          sbTrack.style.height = Math.max(40, r.height - visualN - gap - 6) + 'px';
+        }
+      }
+    } finally {
+      applying = false;
+    }
+  }
+
+  function guardButtons() {
+    const gearBtn = document.querySelector('.gear-btn');
+    if (gearBtn && gearBtn.dataset.tdSizeGuarded !== '1') {
+      gearBtn.dataset.tdSizeGuarded = '1';
+      new MutationObserver(() => apply()).observe(gearBtn, { attributes: true, attributeFilter: ['style'] });
+    }
+    const sbNow = document.getElementById('sb-now');
+    if (sbNow && sbNow.dataset.tdSizeGuarded !== '1') {
+      sbNow.dataset.tdSizeGuarded = '1';
+      new MutationObserver(() => apply()).observe(sbNow, { attributes: true, attributeFilter: ['style'] });
+    }
+  }
+
+  function addControls() {
+    const anchorInput = document.getElementById('sbs-btn-txt');
+    const anchorRow = anchorInput && anchorInput.closest('.row');
+    if (!anchorRow || document.getElementById('td-gear-sbnow-controls')) return !!document.getElementById('td-gear-sbnow-controls');
+
+    const box = document.createElement('div');
+    box.id = 'td-gear-sbnow-controls';
+    box.setAttribute('data-no-tr', '1');
+    box.style.cssText = 'border-top:1px dashed #ccc;margin-top:8px;padding-top:8px;';
+
+    const isEn = get('app-lang', 'uk') === 'en';
+    const L = isEn ? {
+      nSize: 'Time-line button: size (px)',
+      gSize: 'Gear button: size (px)',
+      gBg: 'Gear button: background',
+      gCol: 'Gear button: color'
+    } : {
+      nSize: 'Кнопка «до поточного часу»: розмір (px)',
+      gSize: 'Кнопка налаштувань (⚙): розмір (px)',
+      gBg: 'Кнопка налаштувань (⚙): фон',
+      gCol: 'Кнопка налаштувань (⚙): колір'
+    };
+
+    box.innerHTML = `
+      <div class="row"><span>${L.nSize}</span><span style="display:flex;align-items:center;gap:6px;"><input type="range" id="td-sbnow-size" min="24" max="180" step="1"><b id="td-sbnow-size-v" style="min-width:34px;text-align:right;"></b></span></div>
+      <div class="row" style="margin-top:6px;border-top:1px dashed #eee;padding-top:6px;"><span>${L.gSize}</span><span style="display:flex;align-items:center;gap:6px;"><input type="range" id="td-gear-size" min="24" max="180" step="1"><b id="td-gear-size-v" style="min-width:34px;text-align:right;"></b></span></div>
+      <div class="row"><span>${L.gBg}</span><input type="color" id="td-gear-bg"></div>
+      <div class="row"><span>${L.gCol}</span><input type="color" id="td-gear-c"></div>
+    `;
+
+    anchorRow.after(box);
+
+    Object.keys(DEF).forEach((id) => {
+      const el = document.getElementById(id);
+      if (!el) return;
+      el.value = get(id, DEF[id]);
+      const out = document.getElementById(id + '-v');
+      if (out) out.textContent = el.value;
+
+      el.addEventListener('input', () => {
+        set(id, el.value);
+        if (out) out.textContent = el.value;
+        apply();
+      });
+    });
+
+    guardButtons();
+    apply();
+    return true;
+  }
+
+  let tries = 0;
+  const timer = setInterval(() => {
+    guardButtons();
+    if (addControls() || ++tries > 60) clearInterval(timer);
+  }, 300);
+
+  guardButtons();
+  apply();
+  window.addEventListener('resize', apply);
+  window.addEventListener('orientationchange', () => setTimeout(apply, 120));
+  window.addEventListener('click', () => setTimeout(apply, 20), true);
+  if (window.visualViewport) {
+    window.visualViewport.addEventListener('resize', apply);
+    window.visualViewport.addEventListener('scroll', apply);
+  }
+})();
+/* ===== END GEAR BUTTON & SCROLL-NOW BUTTON SETTINGS (CLEAN) ===== */
+
