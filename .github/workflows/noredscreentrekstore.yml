@@ -5,6 +5,10 @@ name: Build APK - Android 4.0.4 Legacy Tablet
 # browser engine (Chromium 53) + your web app, converted for that engine (grid -> flex, new JS syntax -> old, polyfills).
 # Same artifact name as before: clock-android-4.0.4
 #
+# v6: (a) the tablet helper no longer moves the gear button (it fought with the app's own gear code in an endless loop when the
+#         settings panel opened -> freezes, hand circles stopped); a guard also slows down any runaway MutationObserver;
+#     (b) the melody of calendar events no longer needs the internet: the APK carries alarm.mp3 from the repository (or a generated
+#         beep); the "click to enable sound" / stop button now always closes the full-screen event window.
 # v5: every build uses the FRESHEST project files (index.html, styles.css, the file that defines bootstrapApp under ANY name such as
 #     app.js / app_93f9c8.js, main.js): newest git commit wins; the log, the run summary and the build report say which file was used,
 #     and a "PARAMETER CHECK" lists every settings control of the app that is (not) present in the built app.
@@ -414,6 +418,31 @@ jobs:
                 return out[Symbol.iterator] ? out[Symbol.iterator]() : out;
               });
             })();
+
+            /* ===== safety: a MutationObserver whose callback changes what it observes can loop for ever (old Gecko/Chromium treat every write as a
+               change). If one callback runs more than 40 times in a second, later runs are merged and delayed by 300 ms instead of freezing the tablet ===== */
+            (function () {
+              var MO = W.MutationObserver;
+              if (!MO || MO.__tdGuard) return;
+              function Guarded(cb) {
+                var n = 0, t0 = 0, timer = null, pend = [], inner;
+                inner = new MO(function (recs) {
+                  var now = Date.now();
+                  if (now - t0 > 1000) { t0 = now; n = 0; }
+                  n++;
+                  if (n > 40) {
+                    pend = pend.concat(recs);
+                    if (!timer) timer = setTimeout(function () { var r = pend; pend = []; timer = null; try { cb.call(inner, r, inner); } catch (e) { setTimeout(function () { throw e; }, 0); } }, 300);
+                    return;
+                  }
+                  cb.call(inner, recs, inner);
+                });
+                return inner;
+              }
+              Guarded.prototype = MO.prototype;
+              Guarded.__tdGuard = true;
+              W.MutationObserver = Guarded;
+            })();
           })();
           EOF
 
@@ -768,7 +797,7 @@ jobs:
                 for (i = 0; i < r.length; i++) yearRing(r[i]);
               } catch (e) {}
             }
-            W.setInterval(tick, 400);
+            W.setInterval(tick, 1200);
             if (D.readyState === 'loading') D.addEventListener('DOMContentLoaded', tick); else tick();
           })();
           EOF
@@ -856,16 +885,12 @@ jobs:
                       panel.style.setProperty('left', left + 'px', 'important');
                       panel.style.setProperty('max-width', w + 'px', 'important');
                     }
-                    if (gear) {                                       // gear stays visible, left of the panel -> tap it to close
-                      var gl = (left - gear.offsetWidth - 8) + 'px';
-                      if (gear.style.getPropertyValue('left') !== gl) gear.style.setProperty('left', gl, 'important');
-                    }
                   } catch (e) {}
                   busy = false;
                 }
                 new MutationObserver(function () { setTimeout(apply, 0); }).observe(panel, { attributes: true, attributeFilter: ['class', 'style'] });
                 W.addEventListener('resize', function () { setTimeout(apply, 50); });
-                document.addEventListener('click', function () { setTimeout(apply, 40); setTimeout(apply, 120); }, true);
+                document.addEventListener('click', function () { setTimeout(apply, 80); }, true);
                 apply();
               } catch (e) { try { console.error('td-tablet', e); } catch (_) {} }
             });
@@ -1037,6 +1062,30 @@ jobs:
           let html = fs.readFileSync(f, 'utf8');
           html = fixInset(html);
 
+          // ---- melody of the planner events: the app plays it from a huggingface.co address. A tablet without internet (or with an old
+          //      Chromium that cannot open that server) can never play it -> "click to enable sound" for ever and a full-screen window that cannot be closed.
+          //      The APK therefore carries its own default melody (your alarm.mp3 from the repository if there is one, otherwise a generated beep).
+          const HF_URL = 'https://huggingface.co/spaces/gchgch/clock/resolve/main/public/alarm.mp3';
+          let ALARM_REL = './alarm-default.wav';
+          {
+            const mp3 = findInRepo('alarm.mp3');
+            if (mp3) { fs.copyFileSync(mp3, 'dist-old/alarm.mp3'); ALARM_REL = './alarm.mp3'; log('offline alarm melody: your', mp3, '->', ALARM_REL); }
+            else {
+              const sr = 16000, n = sr * 3, buf = Buffer.alloc(44 + n * 2);
+              buf.write('RIFF', 0); buf.writeUInt32LE(36 + n * 2, 4); buf.write('WAVEfmt ', 8); buf.writeUInt32LE(16, 16); buf.writeUInt16LE(1, 20); buf.writeUInt16LE(1, 22);
+              buf.writeUInt32LE(sr, 24); buf.writeUInt32LE(sr * 2, 28); buf.writeUInt16LE(2, 32); buf.writeUInt16LE(16, 34); buf.write('data', 36); buf.writeUInt32LE(n * 2, 40);
+              for (let i = 0; i < n; i++) {
+                const t = i / sr, ph = t % 0.5, env = ph < 0.25 ? Math.min(1, ph / 0.01, (0.25 - ph) / 0.02) : 0;
+                buf.writeInt16LE(Math.round(Math.sin(2 * Math.PI * ((t % 1) < 0.5 ? 880 : 1175) * t) * env * 0.6 * 32767), 44 + i * 2);
+              }
+              fs.writeFileSync('dist-old/alarm-default.wav', buf);
+              log('offline alarm melody: no alarm.mp3 in the repository -> generated', ALARM_REL);
+            }
+          }
+          // the full-screen "click to enable sound" / stop button must always end the event window, even when the sound cannot start
+          html = html.replace('if (playing) stopSound(); else if (blocked) retryBlocked();',
+            'if (playing) stopSound(); else if (blocked) { retryBlocked(); setTimeout(function () { if (blocked) stopSound(); }, 700); }');
+
           // ---- files that index.html links to but that are not at that place in the repo (e.g. assets/styles.css lives in src/) ----
           {
             const linkRe = /<(?:link|script|img|source|audio)\b[^>]*?\b(?:href|src)\s*=\s*["']([^"'#?]+)["']/gi;
@@ -1198,6 +1247,15 @@ jobs:
             html = html.replace(/(<(?:script|link)\b[^>]*?\b(?:src|href)\s*=\s*["'])(\.?\.?\/?[^"'?#:]+\.(?:js|css))(["'])/gi, (m, a, u, z) => (/^(https?:)?\/\//i.test(u) ? m : a + u + '?b=' + bust + z));
           }
           fs.writeFileSync(f, html);
+          (function walkReplace(d) {
+            for (const n of fs.readdirSync(d)) {
+              const p = path.join(d, n);
+              if (fs.statSync(p).isDirectory()) { if (n !== 'node_modules') walkReplace(p); continue; }
+              if (!/\.(js|html)$/i.test(n)) continue;
+              const s = fs.readFileSync(p, 'utf8');
+              if (s.indexOf(HF_URL) >= 0) { fs.writeFileSync(p, s.split(HF_URL).join(ALARM_REL)); log('melody address replaced by ' + ALARM_REL + ' in ' + p); }
+            }
+          })('dist-old');
           if (NEED_ES5) {
             for (const n of SKIP) { const p = path.join('dist-old', n); if (fs.existsSync(p)) fs.writeFileSync(p, downlevel(fs.readFileSync(p, 'utf8'))); }
             log('ES5 conversion (TypeScript) applied for target ' + TD_TARGET);
