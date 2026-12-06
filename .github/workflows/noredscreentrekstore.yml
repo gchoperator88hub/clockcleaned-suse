@@ -6,9 +6,10 @@ name: Build APK - Android 4.0.4 Legacy Tablet
 # Same artifact name as before: clock-android-4.0.4
 #
 # v6: (a) the tablet helper no longer moves the gear button (it fought with the app's own gear code in an endless loop when the
-#         settings panel opened -> freezes, hand circles stopped); a guard also slows down any runaway MutationObserver;
+#         settings panel opened -> freezes, hand circles stopped);
 #     (b) the melody of calendar events no longer needs the internet: the APK carries alarm.mp3 from the repository (or a generated
 #         beep); the "click to enable sound" / stop button now always closes the full-screen event window.
+#     (an experimental MutationObserver guard was REMOVED again: it could disturb the event tab)
 # v5: every build uses the FRESHEST project files (index.html, styles.css, the file that defines bootstrapApp under ANY name such as
 #     app.js / app_93f9c8.js, main.js): newest git commit wins; the log, the run summary and the build report say which file was used,
 #     and a "PARAMETER CHECK" lists every settings control of the app that is (not) present in the built app.
@@ -419,30 +420,6 @@ jobs:
               });
             })();
 
-            /* ===== safety: a MutationObserver whose callback changes what it observes can loop for ever (old Gecko/Chromium treat every write as a
-               change). If one callback runs more than 40 times in a second, later runs are merged and delayed by 300 ms instead of freezing the tablet ===== */
-            (function () {
-              var MO = W.MutationObserver;
-              if (!MO || MO.__tdGuard) return;
-              function Guarded(cb) {
-                var n = 0, t0 = 0, timer = null, pend = [], inner;
-                inner = new MO(function (recs) {
-                  var now = Date.now();
-                  if (now - t0 > 1000) { t0 = now; n = 0; }
-                  n++;
-                  if (n > 40) {
-                    pend = pend.concat(recs);
-                    if (!timer) timer = setTimeout(function () { var r = pend; pend = []; timer = null; try { cb.call(inner, r, inner); } catch (e) { setTimeout(function () { throw e; }, 0); } }, 300);
-                    return;
-                  }
-                  cb.call(inner, recs, inner);
-                });
-                return inner;
-              }
-              Guarded.prototype = MO.prototype;
-              Guarded.__tdGuard = true;
-              W.MutationObserver = Guarded;
-            })();
           })();
           EOF
 
