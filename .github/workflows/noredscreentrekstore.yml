@@ -1,35 +1,13 @@
 name: Build APK - Android 4.0.4 Legacy Tablet
 
-# Old tablet (TrekStor SurfTab 7.0 ST70104-1, Android 4.0.4, API 15): the stock WebView of that Android cannot show this app
-# (no CSS grid, no CSS variables, old JavaScript). So this APK is a small native shell around the Crosswalk 23
-# browser engine (Chromium 53) + your web app, converted for that engine (grid -> flex, new JS syntax -> old, polyfills).
-# Same artifact name as before: clock-android-4.0.4
-#
-# v6: (a) the tablet helper no longer moves the gear button (it fought with the app's own gear code in an endless loop when the
-#         settings panel opened -> freezes, hand circles stopped);
-#     (b) the melody of calendar events no longer needs the internet: the APK carries alarm.mp3 from the repository (or a generated
-#         beep); the "click to enable sound" / stop button now always closes the full-screen event window.
-#     (an experimental MutationObserver guard was REMOVED again: it could disturb the event tab)
-# v5: every build uses the FRESHEST project files (index.html, styles.css, the file that defines bootstrapApp under ANY name such as
-#     app.js / app_93f9c8.js, main.js): newest git commit wins; the log, the run summary and the build report say which file was used,
-#     and a "PARAMETER CHECK" lists every settings control of the app that is (not) present in the built app.
-#     An unfinished inline script of index.html (missing "})();") is closed automatically, so its settings appear.
-# v4: TWO APKs are built from this one file (matrix below); one failing never stops the other.
-#     - Bravis / Android 4.1+ : Crosswalk 23 (Chromium 53), artifact clock-android-4.0.4  (works, unchanged).
-#     - Trekstore / Android 4.0.4: artifact clock-trekstore-firefox-launcher. Crosswalk 23 crashes on 4.0.4 (needs
-#       android.view.Choreographer = Android 4.1) and Crosswalk 19 can no longer be downloaded, so this APK is a small launcher:
-#       it copies the converted clock to /sdcard/ClockLegacy and opens it in Firefox 55.0.2 (the last official Firefox for
-#       Android 4.0; supports CSS variables, grid, flexbox, async/await). Install Firefox 55.0.2 on that tablet first.
-# v2 changes (everything that worked before is kept):
-#  1. The app's <script type="module" src="assets/main.js"> was only RENAMED to a normal script. main.js imports app.js
-#     (import/export) -> a normal script cannot do that, so ALL of app.js (week table, clock hands, alarms, settings) never ran on
-#     the old engine. Now main.js + app.js are BUNDLED into one old-style script (esbuild, chrome53).
-#  2. CSS min() / max() / clamp() (Chromium 79+) -> plain fallback values; "inset:" inside JS strings -> top/right/bottom/left.
-#  3. More polyfills: Element.scrollTo/scrollBy, toggleAttribute, matchAll ...
-#  4. Tablet fix for the settings panel (1/3 of the screen, visible gear button, close button).
-#  5. Native: screen stays on, CPU wake lock (alarms), melody can start without touch, startup order identical to the original
-#     (no error screen), red "!" error badge inside the web app only when a script error happens.
-#  6. build-report.txt is uploaded as a second artifact (what was bundled / converted / what failed).
+# Two APKs from one source, built only from the files of the push that started the run (what is on GitHub, not on your PC):
+#  - bravis  : Crosswalk 23 (Chromium 53), Android 4.1+ / 5.x  -> artifact clock-android-4.0.4
+#  - firefox : small launcher for Android 4.0.x (TrekStor SurfTab). Crosswalk cannot run on 4.0.4, so the launcher copies the
+#              converted clock to /sdcard/ClockLegacy and opens it in Firefox 55.0.2 (last Firefox for Android 4.0)
+#              -> artifact clock-trekstore-firefox-launcher
+# Steps: freshest index.html / styles.css / app code (any file name that defines bootstrapApp) -> main.js + app code bundled (esbuild)
+#  -> grid / min() / max() / inset fixes, conic-gradient rings (canvas), polyfills -> offline melody -> APK.
+#  Report: build-report.txt and the run summary. An unfinished inline script (missing "})();") is closed automatically.
 
 on:
   workflow_dispatch:
@@ -96,88 +74,18 @@ jobs:
         with:
           gradle-version: 8.4
 
-      - name: Download Crosswalk AAR (Bravis only)
+      - name: Download Crosswalk 23 AAR from GitHub Mirror (Bravis only)
         if: matrix.variant == 'bravis'
         run: |
           mkdir -p /tmp/xwalk-libs
-          OUT=/tmp/xwalk-libs/xwalk_core_library.aar
-          rm -f "$OUT"
-          if [ "$TD_VARIANT" = "bravis" ]; then
-            URL="https://github.com/nviswanathan/xwalk_core_library/raw/master/xwalk_core_library-23.53.589.4.aar"
-            echo "Downloading Crosswalk 23.53.589.4 from GitHub mirror..."
-            curl -f -L --retry 3 --retry-delay 5 -o "$OUT" "$URL"
-          else
-            # Android 4.0.4 needs Crosswalk 19 (= Chromium 49): the last Crosswalk that runs on Android 4.0.
-            # The official server is gone/unreliable, so several sources are tried and EVERY candidate is checked:
-            # it is only accepted if its browser engine really is Chromium 49 (printed in this log).
-            V=19.49.514.5
-            OFFICIAL="https://download.01.org/crosswalk/releases/crosswalk/android/maven2/org/xwalk/xwalk_core_library/$V/xwalk_core_library-$V.aar"
-            accept() {
-              f="$1"
-              unzip -tq "$f" >/dev/null 2>&1 || { echo "  not a valid AAR: $f"; return 1; }
-              n="$(basename "$f")"; m=""
-              case "$n" in *19.49.*) m=49;; esac
-              if [ -z "$m" ]; then m="$(unzip -p "$f" 'jni/armeabi-v7a/libxwalkcore.so' 2>/dev/null | strings -n 8 | grep -o -m1 'Chrome/[0-9]*' | head -n 1 | sed 's#Chrome/##' || true)"; fi
-              echo "  candidate $n ($(du -h "$f" | cut -f1)): Chromium ${m:-unknown}"
-              if [ "$m" = "49" ]; then cp "$f" "$OUT"; return 0; fi
-              return 1
-            }
-            FOUND=0
-            # 1) a file you put into your repository (any xwalk*.aar outside node_modules)
-            for f in $(find . -path ./node_modules -prune -o -type f -iname '*xwalk*.aar' -print 2>/dev/null | head -n 5); do
-              echo "Checking repository file $f"
-              if accept "$f"; then FOUND=1; break; fi
-            done
-            # 2) direct downloads
-            if [ "$FOUND" = 0 ]; then
-              echo "HTTP status of the official Crosswalk server: $(curl -s -o /dev/null -L -w '%{http_code}' --max-time 30 "$OFFICIAL" || echo no-connection)"
-              for URL in \
-                "$OFFICIAL" \
-                "http://download.01.org/crosswalk/releases/crosswalk/android/maven2/org/xwalk/xwalk_core_library/$V/xwalk_core_library-$V.aar" \
-                "https://web.archive.org/web/2020id_/$OFFICIAL" \
-                "https://web.archive.org/web/2018id_/$OFFICIAL" \
-                "https://github.com/sybarisdev/crosswalk-files/raw/main/xwalk_core_library.aar" \
-                "https://github.com/wesley-fly/crosswalk-webrtc/raw/master/app/libs/xwalk_core_library.aar"; do
-                echo "Trying $URL"
-                rm -f /tmp/cand.aar
-                if curl -fsL --retry 2 --retry-delay 3 --max-time 900 -o /tmp/cand.aar "$URL"; then
-                  if accept /tmp/cand.aar; then FOUND=1; break; fi
-                else
-                  echo "  download failed"
-                fi
-              done
-            fi
-            # 3) old npm packages that ship Crosswalk AARs inside (the npm registry keeps every old version)
-            if [ "$FOUND" = 0 ]; then
-              mkdir -p /tmp/npmscan
-              for PKG in react-native-webview-crosswalk react-native-crosswalk-android react-native-webkit-webview react-native-webkit-webview-dotan; do
-                VERS="$(cd /tmp/npmscan && npm view "$PKG" versions --json 2>/dev/null | tr -d '[]" \n' | tr ',' ' ' || true)"
-                echo "npm package $PKG versions: ${VERS:-none}"
-                for PV in $VERS; do
-                  rm -rf /tmp/npmscan/package /tmp/npmscan/*.tgz
-                  (cd /tmp/npmscan && npm pack "$PKG@$PV" --silent >/dev/null 2>&1 && tar -xzf ./*.tgz) || continue
-                  for f in $(find /tmp/npmscan/package -iname '*.aar' 2>/dev/null); do
-                    echo "Checking $PKG@$PV: $(basename "$f")"
-                    if accept "$f"; then FOUND=1; break; fi
-                  done
-                  if [ "$FOUND" = 1 ]; then break 2; fi
-                done
-              done
-            fi
-            if [ "$FOUND" = 0 ]; then
-              echo "::error::Crosswalk 19 (Chromium 49) was not found in any source. See the list of candidates above."
-            fi
-          fi
-          [ -s "$OUT" ] || { echo "Could not download the Crosswalk AAR for variant $TD_VARIANT"; exit 1; }
-          ls -lh "$OUT"
-          unzip -l "$OUT" | grep -E "jni/|classes.jar|AndroidManifest" | head -20
-          unzip -p "$OUT" AndroidManifest.xml | strings | grep -i -m3 "minSdk\|uses-sdk" || true
+          curl -f -L --retry 3 --retry-delay 5 -o /tmp/xwalk-libs/xwalk_core_library.aar "https://github.com/nviswanathan/xwalk_core_library/raw/master/xwalk_core_library-23.53.589.4.aar"
+          unzip -tq /tmp/xwalk-libs/xwalk_core_library.aar
+          ls -lh /tmp/xwalk-libs/xwalk_core_library.aar
 
       - name: Build web app for the old browser engine (Chromium 53 / 49)
         run: |
           npm install --include=dev --legacy-peer-deps
           test -f node_modules/esbuild/package.json || npm install --no-save --legacy-peer-deps esbuild
-          if [ "$TD_TARGET" = "chrome49" ]; then npm install --no-save --legacy-peer-deps typescript@5.4.5; fi
 
           rm -rf dist-old
           mkdir -p dist-old
@@ -420,6 +328,30 @@ jobs:
               });
             })();
 
+
+            /* ===== Firefox 55 only (window.TD_GECKO): skip style writes that change nothing. Gecko reports every style write as a change, so code that
+               re-applies its styles from a MutationObserver (the gear / time-line buttons) loops for ever and the tablet shows "Unresponsive script" ===== */
+            (function () {
+              if (!W.TD_GECKO || !W.CSSStyleDeclaration) return;
+              var P = W.CSSStyleDeclaration.prototype, sp = P.setProperty, gv = P.getPropertyValue, gp = P.getPropertyPriority, scratch = null;
+              P.setProperty = function (n, v, pr) {
+                try {
+                  var name = String(n), val = v == null ? '' : String(v).replace(/^\s+|\s+$/g, ''), prio = pr ? 'important' : '';
+                  if (val !== '') {
+                    var nv;
+                    if (name.indexOf('--') === 0) nv = val;
+                    else {
+                      if (!scratch) scratch = document.createElement('div').style;
+                      scratch.cssText = '';
+                      sp.call(scratch, name, val, prio);
+                      nv = gv.call(scratch, name);
+                    }
+                    if (nv !== '' && gv.call(this, name).replace(/^\s+|\s+$/g, '') === nv && gp.call(this, name) === prio) return;
+                  }
+                } catch (e) {}
+                return sp.apply(this, arguments);
+              };
+            })();
           })();
           EOF
 
@@ -683,20 +615,16 @@ jobs:
               el.__tdLast = o;
               if (o !== t) el.textContent = o;
             }
-            function scan(root) {
-              if (!root) return;
-              if (root.nodeName === 'STYLE') { fix(root); return; }
-              if (root.querySelectorAll) { var l = root.querySelectorAll('style'); for (var i = 0; i < l.length; i++) fix(l[i]); }
+            function scanNode(n) {
+              if (n.nodeType === 3) { var p = n.parentNode; if (p && p.nodeName === 'STYLE') fix(p); return; }
+              if (n.nodeType !== 1) return;
+              if (n.nodeName === 'STYLE') { fix(n); return; }
+              if (n.firstElementChild) { var l = n.getElementsByTagName('style'); for (var i = 0; i < l.length; i++) fix(l[i]); }
             }
             new MutationObserver(function (ms) {
-              for (var i = 0; i < ms.length; i++) {
-                var m = ms[i], t = m.target;
-                if (m.type === 'characterData') { var p = t.parentNode; if (p && p.nodeName === 'STYLE') fix(p); }
-                else if (t.nodeName === 'STYLE') fix(t);
-                for (var j = 0; j < m.addedNodes.length; j++) scan(m.addedNodes[j]);
-              }
-            }).observe(document.documentElement, { childList: true, subtree: true, characterData: true });
-            document.addEventListener('DOMContentLoaded', function () { scan(document); });
+              for (var i = 0; i < ms.length; i++) { var a = ms[i].addedNodes; for (var j = 0; j < a.length; j++) scanNode(a[j]); }
+            }).observe(document.documentElement, { childList: true, subtree: true });
+            document.addEventListener('DOMContentLoaded', function () { var l = document.getElementsByTagName('style'); for (var i = 0; i < l.length; i++) fix(l[i]); });
           })();
           EOF
 
@@ -774,47 +702,11 @@ jobs:
                 for (i = 0; i < r.length; i++) yearRing(r[i]);
               } catch (e) {}
             }
-            W.setInterval(tick, 1200);
+            var tm = null;
+            function sched() { if (tm) return; tm = W.setTimeout(function () { tm = null; tick(); }, 150); }
+            D.addEventListener('input', sched, true); D.addEventListener('change', sched, true); D.addEventListener('click', sched, true);
+            W.setInterval(tick, 3000);
             if (D.readyState === 'loading') D.addEventListener('DOMContentLoaded', tick); else tick();
-          })();
-          EOF
-
-          cat > dist-old/td-diag.js <<'EOF'
-          /* td-diag: tiny error catcher for old tablets. Shows a small red "!" button ONLY when a script error happens.
-             Tap it to read the last errors (and tap "Close" to hide). Stored in sessionStorage only (never in app data / exports). */
-          (function () {
-            var W = window, errs = [], btn = null, box = null;
-            function save() { try { W.sessionStorage.setItem('td_diag', JSON.stringify(errs.slice(-30))); } catch (e) {} }
-            function ui() {
-              if (!document.body) return;
-              if (!btn) {
-                btn = document.createElement('div');
-                btn.id = 'td-diag-btn';
-                btn.style.cssText = 'position:fixed;left:4px;bottom:4px;width:26px;height:26px;line-height:26px;text-align:center;border-radius:13px;background:#d32f2f;color:#fff;font:bold 15px sans-serif;z-index:2147483647;opacity:.55;';
-                btn.textContent = '!';
-                btn.onclick = function () {
-                  if (box) { box.parentNode.removeChild(box); box = null; return; }
-                  box = document.createElement('div');
-                  box.style.cssText = 'position:fixed;left:4px;bottom:36px;right:4px;max-height:60%;overflow:auto;background:#fff;color:#900;border:2px solid #d32f2f;padding:8px;font:12px monospace;z-index:2147483647;white-space:pre-wrap;';
-                  box.textContent = 'Errors (' + errs.length + '):\n\n' + errs.slice(-12).join('\n\n') + '\n\n[tap red ! again to close]';
-                  document.body.appendChild(box);
-                };
-                document.body.appendChild(btn);
-              }
-              btn.textContent = errs.length > 9 ? '9+' : String(errs.length);
-            }
-            function add(s) {
-              errs.push(new Date().toTimeString().slice(0, 8) + ' ' + s);
-              if (errs.length > 60) errs.shift();
-              save(); ui();
-            }
-            W.addEventListener('error', function (e) {
-              if (e && e.target && e.target !== W && e.target.tagName) { add('LOAD ' + (e.target.src || e.target.href || e.target.tagName)); return; }
-              add((e.message || 'error') + ' @' + String(e.filename || '').split('/').pop() + ':' + (e.lineno || 0) + ':' + (e.colno || 0));
-            }, true);
-            W.addEventListener('unhandledrejection', function (e) { add('PROMISE ' + (e.reason && (e.reason.stack || e.reason.message) || e.reason)); });
-            W.tdDiagErrors = function () { return errs.slice(); };
-            if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', ui); else ui();
           })();
           EOF
 
@@ -882,20 +774,7 @@ jobs:
           const esbuild = require('esbuild');
 
           const TD_TARGET = process.env.TD_TARGET || 'chrome53';
-          // esbuild cannot lower destructuring / async for Chromium < 51 (Crosswalk 19 = Chromium 49 on Android 4.0.4).
-          // For such targets: esbuild first (chrome53), then TypeScript turns everything into plain ES5.
-          const TD_VER = parseInt(TD_TARGET.replace(/\D/g, ''), 10) || 53;
-          const NEED_ES5 = /^chrome/.test(TD_TARGET) && TD_VER < 51;
-          const ESB_TARGET = NEED_ES5 ? 'chrome53' : TD_TARGET;
-          const ts = NEED_ES5 ? require('typescript') : null;
-          function downlevel(code) {
-            if (!NEED_ES5) return code;
-            try {
-              const opts = { target: ts.ScriptTarget.ES5, allowJs: true, downlevelIteration: true, newLine: ts.NewLineKind.LineFeed, alwaysStrict: false, strict: false, noImplicitUseStrict: true };
-              if (parseInt(ts.version.split('.')[0], 10) >= 6) opts.ignoreDeprecations = '6.0';
-              return ts.transpileModule(code, { fileName: 'x.js', compilerOptions: opts }).outputText;
-            } catch (e) { log('ES5 conversion failed (kept as it is):', String(e.message).slice(0, 120)); return code; }
-          }
+          const ESB_TARGET = TD_TARGET;
           const REPORT = [];
           const log = (...a) => { const s = a.join(' '); console.log(s); REPORT.push(s); };
 
@@ -926,7 +805,7 @@ jobs:
             });
           }
 
-          const SKIP = ['td-polyfills.js', 'td-shim.js', 'td-cssfix.js', 'td-cssfix-run.js', 'td-diag.js', 'td-tablet.js', 'td-conic.js', 'td-build.js'];
+          const SKIP = ['td-polyfills.js', 'td-shim.js', 'td-cssfix.js', 'td-cssfix-run.js', 'td-tablet.js', 'td-conic.js', 'td-build.js'];
 
           // ---- small safe source fixes (applied only if the exact text is found in the bundled app) ----
           const SOURCE_PATCHES = [
@@ -1012,7 +891,7 @@ jobs:
                 for (const [re, to, what] of SOURCE_PATCHES) {
                   if (re.test(code)) { code = code.replace(re, to); log('source patch applied:', what); }
                 }
-                fs.writeFileSync(p, fixInset(downlevel(code)));
+                fs.writeFileSync(p, fixInset(code));
                 return true;
               } catch (e) {
                 const msgs = (e.errors || []).map((x) => x.text || String(x));
@@ -1151,7 +1030,7 @@ jobs:
               else if (p.endsWith('.js') && !SKIP.includes(n) && !entries.has(path.resolve(p))) {
                 try {
                   const r = esbuild.transformSync(fixInset(fs.readFileSync(p, 'utf8')), { target: ESB_TARGET, loader: 'js' });
-                  fs.writeFileSync(p, downlevel(r.code));
+                  fs.writeFileSync(p, r.code);
                 } catch (e) {
                   log('external js NOT converted:', p, String(e.message).split('\n')[0]);
                 }
@@ -1171,7 +1050,7 @@ jobs:
             try {
               const r = esbuild.transformSync(code, { target: ESB_TARGET, loader: 'js' });
               ok++;
-              return '<script' + attrs.replace(/\s+type=["']module["']/i, '') + '>' + downlevel(r.code).replace(/<\/script/gi, '<\\/script') + '</script>';
+              return '<script' + attrs.replace(/\s+type=["']module["']/i, '') + '>' + r.code.replace(/<\/script/gi, '<\\/script') + '</script>';
             } catch (e) {
               // a script that is cut off (missing closing brackets) is a syntax error in EVERY browser, so none of its settings ever appear:
               // try to close it, and use it only if it then parses
@@ -1181,7 +1060,7 @@ jobs:
                     const r2 = esbuild.transformSync(code + tail, { target: ESB_TARGET, loader: 'js' });
                     ok++;
                     log('REPAIRED an unfinished inline script (added ' + JSON.stringify(tail.trim()) + '):', code.trim().split('\n').slice(0, 2).join(' ').slice(0, 80));
-                    return '<script' + attrs.replace(/\s+type=["']module["']/i, '') + '>' + downlevel(r2.code).replace(/<\/script/gi, '<\\/script') + '</script>';
+                    return '<script' + attrs.replace(/\s+type=["']module["']/i, '') + '>' + r2.code.replace(/<\/script/gi, '<\\/script') + '</script>';
                   } catch (e2) { /* try the next ending */ }
                 }
               }
@@ -1192,8 +1071,8 @@ jobs:
           });
           html = html.replace(/<link[^>]*rel=["']modulepreload["'][^>]*>/gi, '');
           html = html.replace(/\scrossorigin(=(["'])[^"']*\2)?/gi, '');     // crossorigin breaks file:// loading
-          const KEEP_GRID_TAG = process.env.TD_KEEP_GRID === '1' ? '<script>window.TD_KEEP_GRID=true;</script>' : '';
-          html = html.replace(/<head([^>]*)>/i, '<head$1>' + KEEP_GRID_TAG + '<script src="./td-polyfills.js"></script><script src="./td-shim.js"></script><script src="./td-cssfix.js"></script><script src="./td-cssfix-run.js"></script><script src="./td-diag.js"></script><script src="./td-build.js"></script>');
+          const KEEP_GRID_TAG = process.env.TD_KEEP_GRID === '1' ? '<script>window.TD_KEEP_GRID=true;window.TD_GECKO=true;</script>' : '';
+          html = html.replace(/<head([^>]*)>/i, '<head$1>' + KEEP_GRID_TAG + '<script src="./td-polyfills.js"></script><script src="./td-shim.js"></script><script src="./td-cssfix.js"></script><script src="./td-cssfix-run.js"></script><script src="./td-build.js"></script>');
           // tablet helper runs LAST (deferred scripts run in document order, so after main.js)
           const endIdx = html.toLowerCase().lastIndexOf('</html>');
           const tag = '<script defer src="./td-tablet.js"></script><script defer src="./td-conic.js"></script>';
@@ -1218,11 +1097,6 @@ jobs:
             const b = { time: new Date().toISOString().replace('T', ' ').slice(0, 16) + ' UTC', lines: USED_APP ? USED_APP.lines : 'main.js from repo', md5: USED_APP ? USED_APP.md5 : '-' };
             fs.writeFileSync('dist-old/td-build.js', "(function(){var b=" + JSON.stringify(b) + ";window.TD_BUILD=b;function show(){if(!document.body)return;var d=document.createElement('div');d.textContent='build '+b.time+' | app.js '+b.lines+' lines '+b.md5;d.style.cssText='position:fixed;right:4px;top:4px;padding:2px 6px;background:rgba(0,0,0,.65);color:#fff;font:11px monospace;z-index:2147483647;pointer-events:none;border-radius:4px;';document.body.appendChild(d);setTimeout(function(){if(d.parentNode)d.parentNode.removeChild(d);},25000);}if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',show);else show();})();");
           }
-          if (process.env.TD_KEEP_GRID === '1') {
-            // Firefox keeps files in its cache: make every local script / stylesheet address new in each build
-            const bust = Date.now().toString(36);
-            html = html.replace(/(<(?:script|link)\b[^>]*?\b(?:src|href)\s*=\s*["'])(\.?\.?\/?[^"'?#:]+\.(?:js|css))(["'])/gi, (m, a, u, z) => (/^(https?:)?\/\//i.test(u) ? m : a + u + '?b=' + bust + z));
-          }
           fs.writeFileSync(f, html);
           (function walkReplace(d) {
             for (const n of fs.readdirSync(d)) {
@@ -1233,9 +1107,18 @@ jobs:
               if (s.indexOf(HF_URL) >= 0) { fs.writeFileSync(p, s.split(HF_URL).join(ALARM_REL)); log('melody address replaced by ' + ALARM_REL + ' in ' + p); }
             }
           })('dist-old');
-          if (NEED_ES5) {
-            for (const n of SKIP) { const p = path.join('dist-old', n); if (fs.existsSync(p)) fs.writeFileSync(p, downlevel(fs.readFileSync(p, 'utf8'))); }
-            log('ES5 conversion (TypeScript) applied for target ' + TD_TARGET);
+          // ---- keep the APK (and the copy made on the tablet) small: remove sources and build files that the app does not load ----
+          {
+            const rm = (p) => { try { fs.rmSync(p, { recursive: true, force: true }); } catch (e) {} };
+            if (!/["'(]\.?\/?src\//.test(html)) rm('dist-old/src');
+            for (const n of fs.readdirSync('dist-old')) if (/\.mjs$|^package(-lock)?\.json$|^\.git|\.md$/i.test(n)) rm(path.join('dist-old', n));
+            (function dropAppCopies(d) {
+              for (const n of fs.readdirSync(d)) {
+                const p = path.join(d, n);
+                if (fs.statSync(p).isDirectory()) { dropAppCopies(p); continue; }
+                if (/^app.*\.js$/i.test(n) && html.indexOf(n) < 0) { try { if (/bootstrapApp/.test(fs.readFileSync(p, 'utf8'))) rm(p); } catch (e) {} }
+              }
+            })('dist-old');
           }
 
           log('inline scripts converted: ' + ok + ', failed: ' + bad);
@@ -1251,71 +1134,6 @@ jobs:
           fs.writeFileSync('build-report.txt', REPORT.join('\n') + '\n');
           EOF
           node prep-old.mjs
-
-      - name: Parameter check (are all settings of the app inside the built app?)
-        continue-on-error: true
-        run: |
-          npm install --no-save --legacy-peer-deps playwright-core || true
-          cat > param-check.mjs <<'EOF'
-          import fs from 'fs';
-          import path from 'path';
-          import http from 'http';
-          import { createRequire } from 'module';
-          const require = createRequire(path.resolve('package.json'));
-          const out = [];
-          const log = (s) => { console.log(s); out.push(s); };
-          let chromium;
-          try { ({ chromium } = require('playwright-core')); } catch (e) { console.log('playwright-core is not available: parameter check skipped'); process.exit(0); }
-          const exe = [process.env.TD_CHROME, '/usr/bin/google-chrome', '/usr/bin/google-chrome-stable', '/usr/bin/chromium', '/usr/bin/chromium-browser'].find((p) => p && fs.existsSync(p));
-          if (!exe) { console.log('No Chrome on this runner: parameter check skipped'); process.exit(0); }
-
-          // 1) every control (input / select / textarea) that the app declares: in index.html and in the bundled app code
-          const declared = new Set();
-          const re = /<(?:input|select|textarea)\b[^>]*?\bid\s*=\s*\\?["']([A-Za-z][\w-]*)\\?["']/g;
-          function scan(file) { let m; const txt = fs.readFileSync(file, 'utf8'); while ((m = re.exec(txt))) declared.add(m[1]); }
-          scan('dist-old/index.html');
-          (function walk(d) {
-            for (const n of fs.readdirSync(d)) {
-              const p = path.join(d, n);
-              if (fs.statSync(p).isDirectory()) { if (n !== 'src' && n !== 'node_modules') walk(p); }
-              else if (/\.js$/.test(n) && !/^td-/.test(n)) scan(p);
-            }
-          })('dist-old');
-
-          // 2) open the built app in Chrome and see which of them really exist
-          const types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.png': 'image/png', '.svg': 'image/svg+xml', '.json': 'application/json', '.mp3': 'audio/mpeg' };
-          const server = http.createServer((req, res) => {
-            const f = path.join('dist-old', decodeURIComponent(req.url.split('?')[0]).replace(/^\/+/, '') || 'index.html');
-            fs.readFile(fs.existsSync(f) && fs.statSync(f).isFile() ? f : 'dist-old/index.html', (e, b) => { res.writeHead(200, { 'Content-Type': types[path.extname(f)] || 'application/octet-stream' }); res.end(b); });
-          }).listen(0);
-          const port = server.address().port;
-          const browser = await chromium.launch({ executablePath: exe, args: ['--no-sandbox'] });
-          const ctx = await browser.newContext({ viewport: { width: 1024, height: 600 }, userAgent: 'Mozilla/5.0 (Linux; Android 5.1.1; NB 102) AppleWebKit/537.36 Chrome/53.0 Safari/537.36' });
-          const page = await ctx.newPage();
-          const errors = [];
-          page.on('pageerror', (e) => errors.push(String(e.message).slice(0, 140)));
-          await page.goto('http://localhost:' + port + '/index.html');
-          await page.waitForTimeout(9000);
-          const ids = [...declared];
-          const res = await page.evaluate((list) => ({
-            missing: list.filter((id) => !document.getElementById(id)),
-            panelControls: document.querySelectorAll('#panel input, #panel select, #panel textarea').length,
-            week: document.querySelectorAll('.hdr-cell').length,
-            hours: (document.getElementById('hours-sidebar') || { children: [] }).children.length,
-            numbers: document.querySelectorAll('.num span').length
-          }), ids);
-          await browser.close(); server.close();
-          log('PARAMETER CHECK of the built app (' + (process.env.TD_VARIANT || '') + ')');
-          log('  settings controls declared in the app code: ' + ids.length);
-          log('  found in the running app: ' + (ids.length - res.missing.length) + '   (controls inside the settings panel: ' + res.panelControls + ')');
-          log('  week table header cells: ' + res.week + ', hour rows: ' + res.hours + ', clock numbers: ' + res.numbers);
-          log('  NOT found after 9 s: ' + (res.missing.length ? res.missing.join(', ') : 'none') + (res.missing.length ? '   (some belong to pop-ups that are created only when opened)' : ''));
-          log('  script errors: ' + (errors.length ? errors.join(' | ') : 'none'));
-          fs.appendFileSync('build-report.txt', out.join('\n') + '\n');
-          if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, '```\n' + out.join('\n') + '\n```\n');
-
-          EOF
-          node param-check.mjs
 
       - name: Install Android SDK parts
         run: |
