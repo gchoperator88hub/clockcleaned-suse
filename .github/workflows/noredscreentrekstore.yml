@@ -1246,6 +1246,9 @@ jobs:
           import android.os.Environment;
           import android.os.PowerManager;
           import android.util.Base64;
+          import android.graphics.Rect;
+          import android.view.View;
+          import android.view.ViewTreeObserver;
           import android.view.WindowManager;
           import android.widget.Toast;
 
@@ -1290,6 +1293,26 @@ jobs:
                   try {   // alarm melody must start without a finger touch
                       Object st = web.getClass().getMethod("getSettings").invoke(web);
                       st.getClass().getMethod("setMediaPlaybackRequiresUserGesture", boolean.class).invoke(st, false);
+                  } catch (Throwable t) { }
+                  try {   // full-screen windows are not resized by Android when the keyboard opens: tell the page how much of the window the keyboard covers
+                      final View kbRoot = findViewById(android.R.id.content);
+                      kbRoot.getViewTreeObserver().addOnGlobalLayoutListener(new ViewTreeObserver.OnGlobalLayoutListener() {
+                          private float last = -1f;
+                          public void onGlobalLayout() {
+                              try {
+                                  Rect r = new Rect();
+                                  kbRoot.getWindowVisibleDisplayFrame(r);
+                                  int[] loc = new int[2];
+                                  kbRoot.getLocationOnScreen(loc);
+                                  int h = kbRoot.getHeight();
+                                  float covered = h > 0 ? (float) ((loc[1] + h) - r.bottom) / h : 0f;
+                                  if (covered < 0.12f) covered = 0f;
+                                  if (Math.abs(covered - last) < 0.01f) return;
+                                  last = covered;
+                                  web.evaluateJavascript("window.__tdKbR=" + covered + ";try{window.dispatchEvent(new Event('tdkb'))}catch(e){}", null);
+                              } catch (Throwable t) { }
+                          }
+                      });
                   } catch (Throwable t) { }
               }
 
