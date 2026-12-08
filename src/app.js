@@ -4269,3 +4269,73 @@ document.addEventListener("DOMContentLoaded", () => {
   applyMonthSize();
 })();
 /* ===== END CURRENT MONTH CLOCK NUMBER SIZE ===== */
+
+/* ===== BLOCK: the 7 day cells of the header always stay exactly above the table columns (all devices) ===== */
+(() => {
+  'use strict';
+  if (window.tdHdrAlign) return;
+  window.tdHdrAlign = true;
+
+  const CLIP_TEXT = true;   // text that is too big is cut inside its cell (the cell is never widened)
+  let timer = 0;
+
+  const kids = (el, cls) => Array.prototype.filter.call(el.children, (c) => c.classList && c.classList.contains(cls));
+  const put = (el, prop, val) => el.style.setProperty(prop, val, 'important');
+
+  function align() {
+    timer = 0;
+    const hdr = document.getElementById('hdr-row');
+    const grid = document.getElementById('grid-main');
+    if (!hdr || !grid || !grid.offsetWidth) return;
+    const cells = kids(hdr, 'hdr-cell');       // [time cell, 7 day cells]
+    const cols = kids(grid, 'day-column');     // 7 table columns = the truth
+    if (!cols.length || cells.length !== cols.length + 1) return;
+
+    // no own gaps / margins in the header (done once per element)
+    if (!hdr.__tdA) { put(hdr, 'gap', '0'); hdr.__tdA = 1; }
+    cells.forEach((c) => {
+      if (c.__tdA) return;
+      put(c, 'margin-left', '0'); put(c, 'margin-right', '0'); c.__tdA = 1;
+    });
+
+    // cell i must start where column i starts and end where column i ends
+    const rects = cols.map((c) => c.getBoundingClientRect());
+    const edges = [cells[0].getBoundingClientRect().left]
+      .concat(rects.map((r) => r.left), [rects[rects.length - 1].right]);
+    const w = cells.map((_, i) => Math.round((edges[i + 1] - edges[i]) * 100) / 100);
+    if (w.some((x) => !(x > 0))) return;
+
+    if (/grid/.test(getComputedStyle(hdr).display)) {      // header built as CSS grid
+      const tpl = w.join('px ') + 'px';
+      if (hdr.__tdT !== tpl) { put(hdr, 'grid-template-columns', tpl); hdr.__tdT = tpl; }
+    }
+    cells.forEach((c, i) => {                               // header built as flex (or anything else)
+      const px = w[i] + 'px';
+      if (c.__tdW === px) return;
+      c.__tdW = px;
+      put(c, 'box-sizing', 'border-box');
+      put(c, 'flex', '0 0 ' + px);
+      put(c, 'width', px); put(c, 'min-width', '0'); put(c, 'max-width', px);
+      if (CLIP_TEXT && i > 0) put(c, 'overflow', 'hidden');
+    });
+  }
+
+  const schedule = (ms) => { clearTimeout(timer); timer = setTimeout(align, ms || 40); };
+
+  window.addEventListener('resize', () => schedule());
+  window.addEventListener('orientationchange', () => schedule(200));
+  window.addEventListener('load', () => schedule());
+  ['input', 'change', 'click'].forEach((ev) => document.addEventListener(ev, () => schedule(120), true));  // size sliders, week change...
+
+  // header or table rebuilt by the app (child list only: our own style writes never re-trigger it)
+  const watch = () => {
+    const hdr = document.getElementById('hdr-row'), grid = document.getElementById('grid-main');
+    if (!hdr || !grid) return false;
+    [hdr, grid].forEach((el) => new MutationObserver(() => schedule()).observe(el, { childList: true }));
+    schedule();
+    return true;
+  };
+  if (!watch()) { let n = 0; const iv = setInterval(() => { if (watch() || ++n > 50) clearInterval(iv); }, 200); }
+  [300, 1200, 3000].forEach((ms) => setTimeout(align, ms));  // after the saved settings are applied at start
+})();
+/* =====END BLOCK: the 7 day cells of the header always stay exactly above the table columns (all devices) ===== */
