@@ -2643,124 +2643,101 @@ document.addEventListener("DOMContentLoaded", () => {
 })();
 /* ===== END PHONE FIXES v3 =========================================================== */
 
-/* ===== BLOCK 2: FLOATING KEYBOARD INPUT BAR ===== */
+/* ===== BLOCK 2: INPUT FIELD (in the modal, under the tab buttons, above the main field) ===== */
 (() => {
   'use strict';
   if (window.tdKbBar) return;
   window.tdKbBar = true;
 
+  // In-flow element (no position:fixed, no keyboard math) -> works the same on phone, tablet and PC
   const bar = document.createElement('div');
-  bar.style.cssText = 'position:fixed;left:0;right:0;z-index:2147483647;display:none;background:#222;padding:6px;box-shadow:0 -2px 10px rgba(0,0,0,.4);box-sizing:border-box;';
+  bar.id = 'td-quick-bar';
+  bar.style.cssText = 'display:none;width:100%;box-sizing:border-box;padding:6px 0;margin:0;flex:0 0 auto;';
   const inp = document.createElement('input');
   inp.type = 'text';
   inp.placeholder = 'Швидке введення...';
-  inp.style.cssText = 'width:100%;font-size:18px;padding:8px 10px;border:none;border-radius:4px;background:#fff;color:#000;box-sizing:border-box;';
+  inp.setAttribute('autocomplete', 'off');
+  inp.style.cssText = 'width:100%;font-size:18px;padding:8px 10px;border:1px solid #888;border-radius:6px;background:#fff;color:#000;box-sizing:border-box;';
   bar.appendChild(inp);
-
-  const attach = () => (document.body || document.documentElement).appendChild(bar);
-  if (document.body) attach(); else document.addEventListener('DOMContentLoaded', attach);
 
   let target = null;
   let hideTimer = null;
 
   const isNoteOrEventField = (el) =>
-    el && (el.id === 'day-note-text' || el.classList.contains('pl-in') || el.tagName === 'TEXTAREA');
+    el && (el.id === 'day-note-text' || (el.classList && el.classList.contains('pl-in')) || el.tagName === 'TEXTAREA');
 
-  const setModalBottomSpace = (px) => {
-    ['#day-modal.open .cal-modal-content', '#mw-note-modal.open .mw-nm-box'].forEach((sel) => {
-      const box = document.querySelector(sel);
-      if (box) box.style.setProperty('padding-bottom', px ? (px + 8) + 'px' : '8px', 'important');
-    });
+  const TAB_RE = /Текст|Планувальник|Пошук|Text|Planner|Search/i;
+
+  const findContainer = (el) =>
+    el.closest('.cal-modal-content, .mw-nm-box, #day-modal, #mw-note-modal') || null;
+
+  // put the bar right under the row with the tab buttons (Текст / Планувальник / Пошук)
+  const placeBar = (el) => {
+    const box = findContainer(el);
+    if (!box) return false;
+
+    const btns = Array.from(box.querySelectorAll('button')).filter((b) =>
+      TAB_RE.test(b.textContent) && !b.classList.contains('cal-save-btn') && !b.classList.contains('cal-close'));
+
+    let anchor = null;
+    if (btns.length) {
+      let row = btns[0].parentElement;
+      while (row && row !== box && !btns.every((b) => row.contains(b))) row = row.parentElement;
+      if (row && row !== box) {
+        anchor = row;
+      } else {
+        // tab buttons are in different top-level blocks: use the last such block
+        let last = null;
+        btns.forEach((b) => {
+          let c = b;
+          while (c.parentElement && c.parentElement !== box) c = c.parentElement;
+          if (c.parentElement === box && (!last || (last.compareDocumentPosition(c) & Node.DOCUMENT_POSITION_FOLLOWING))) last = c;
+        });
+        anchor = last;
+      }
+    }
+
+    if (anchor) {
+      if (bar.previousElementSibling !== anchor || bar.parentElement !== anchor.parentElement) {
+        anchor.insertAdjacentElement('afterend', bar);
+      }
+    } else {
+      // fallback: directly above the main text field
+      const main = box.querySelector('#day-note-text, textarea') || el;
+      if (main.parentElement && bar.nextElementSibling !== main) main.parentElement.insertBefore(bar, main);
+    }
+    return true;
   };
-
-  /* ---- how high is the on-screen keyboard that COVERS the page?  (universal: every source is optional) ----
-     1) visualViewport (modern Chrome / Safari / Firefox): the keyboard shrinks the visual viewport
-     2) window.__tdKbR : sent by the Android app shell (APK) = part of the window (0..1) covered by the keyboard.
-        Needed for full-screen WebViews (Crosswalk): Android does not resize them and old Chromium has no visualViewport
-     3) nothing reports it, but a touch phone/tablet is editing: estimate from the screen size
-     When the browser itself resizes the window for the keyboard (adjustResize, Firefox) nothing is added: the bar is already above it. */
-  let kbForced = null;                       // test hook: tdKbTest(px) ; tdKbTest() = off
-  let kbGuess = 0;
-  let guessTimer = null;
-  let baseH = null, baseV = null;            // window / visual viewport height measured when the field got the focus (keyboard still closed)
-  const isTouchPhone = () =>
-    /Android|iPhone|iPad|iPod|Mobile|Tablet/i.test(navigator.userAgent) &&
-    (('ontouchstart' in window) || (navigator.maxTouchPoints > 0));
-
-  const kbOffset = () => {
-    if (kbForced !== null) return Math.max(0, kbForced);
-    const H = window.innerHeight;
-    const vv = window.visualViewport;
-    // visual viewport got smaller than at focus time, minus what the window itself got smaller (then the bar is already above the keyboard)
-    let off = (vv && baseV !== null) ? Math.max(0, (baseV - (vv.height + vv.offsetTop)) - (baseH - H)) : 0;
-    if (typeof window.__tdKbR === 'number' && window.__tdKbR > 0.08) off = Math.max(off, Math.round(window.__tdKbR * H));
-    if (off < 40 && kbGuess) off = kbGuess;
-    return Math.max(0, Math.round(off));
-  };
-
-  const positionBar = () => {
-    if (!target || bar.style.display === 'none') return;
-    const off = kbOffset();
-    bar.style.bottom = off + 'px';
-    setModalBottomSpace(bar.offsetHeight + off);
-  };
-
-  // after a field got the focus: give the keyboard time to open, then see if anything reported it; if not, estimate
-  const watchKeyboard = () => {
-    kbGuess = 0;
-    clearTimeout(guessTimer);
-    if (baseH === null) { baseH = window.innerHeight; baseV = window.visualViewport ? window.visualViewport.height + window.visualViewport.offsetTop : baseH; }
-    const H0 = baseH, V0 = baseV;
-    [0, 150, 400, 900].forEach((d) => setTimeout(positionBar, d));
-    guessTimer = setTimeout(() => {
-      if (!target || kbForced !== null || !isTouchPhone()) return;
-      const vv = window.visualViewport;
-      const moved = Math.abs(window.innerHeight - H0) > 40 || (vv && Math.abs(vv.height + vv.offsetTop - V0) > 40);
-      const native = typeof window.__tdKbR === 'number' && window.__tdKbR > 0.08;
-      if (moved || native) return;
-      kbGuess = Math.round(window.innerHeight * (window.innerWidth > window.innerHeight ? 0.5 : 0.4));
-      positionBar();
-    }, 600);
-  };
-
-  window.tdKbTest = (px) => { kbForced = (px === undefined || px === null) ? null : Number(px); positionBar(); };
-  try { const q = /[?&]kbtest=(\d+)/.exec(location.search); if (q) kbForced = Number(q[1]); } catch (_) {}
 
   const hideBar = () => {
-    kbGuess = 0;
-    baseH = baseV = null;
-    clearTimeout(guessTimer);
     bar.style.display = 'none';
-    setModalBottomSpace(0);
     target = null;
   };
+
+  // kept so old calls do not break
+  window.tdKbTest = () => {};
 
   document.addEventListener('focusin', (e) => {
     const el = e.target;
     if (!el) return;
     clearTimeout(hideTimer);
-
     if (el === inp) return;
 
-    if (isNoteOrEventField(el)) {
+    if (isNoteOrEventField(el) && placeBar(el)) {
       target = el;
       inp.value = el.value;
       bar.style.display = 'block';
-      positionBar();
-      watchKeyboard();
     } else {
       hideBar();
     }
   });
 
-  // Sync main large field -> bottom bar when you type or edit directly inside the main field
+  // main field -> quick field
   document.addEventListener('input', (e) => {
-    if (target && e.target === target && document.activeElement === target) {
-      inp.value = target.value;
-    }
+    if (target && e.target === target) inp.value = target.value;
   }, true);
 
-  // Sync bottom bar -> main large field when you type inside the bottom bar
+  // quick field -> main field
   inp.addEventListener('input', () => {
     if (!target) return;
     target.value = inp.value;
@@ -2783,28 +2760,14 @@ document.addEventListener("DOMContentLoaded", () => {
     clearTimeout(hideTimer);
     hideTimer = setTimeout(() => {
       const active = document.activeElement;
-      if (active !== inp && !isNoteOrEventField(active)) {
-        hideBar();
-      }
+      if (active !== inp && !isNoteOrEventField(active)) hideBar();
     }, 150);
   };
-
   inp.addEventListener('blur', handleBlur);
   document.addEventListener('focusout', (e) => {
     if (isNoteOrEventField(e.target)) handleBlur();
   });
-
-  if (window.visualViewport) {
-    window.visualViewport.addEventListener('resize', positionBar);
-    window.visualViewport.addEventListener('scroll', positionBar);
-  }
-  window.addEventListener('resize', positionBar);
-  window.addEventListener('orientationchange', () => { kbGuess = 0; setTimeout(() => { positionBar(); if (target) watchKeyboard(); }, 300); });
-  window.addEventListener('tdkb', positionBar);
-  // typing in the bar: keep it in view
-  inp.addEventListener('focus', () => { if (target) watchKeyboard(); });
 })();
-
 
 /* ===== START BLOCK 5: PHONE WIDGET TOUCH-TO-FRONT PRIORITY (SAFE TO DELETE) ===== */
 (() => {
