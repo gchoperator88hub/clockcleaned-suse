@@ -13,6 +13,11 @@ on:
   workflow_dispatch:
   push:
 
+# several pushes in a row -> only the LAST one is built (older runs are cancelled)
+concurrency:
+  group: apk-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   legacy-apk:
     runs-on: ubuntu-22.04
@@ -58,6 +63,15 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Stop if a newer commit exists (build only what is on GitHub NOW)
+        if: github.ref_type == 'branch'
+        run: |
+          git fetch --quiet origin "${{ github.ref_name }}"
+          if [ "$(git rev-parse HEAD)" != "$(git rev-parse FETCH_HEAD)" ]; then
+            echo "A newer commit exists on ${{ github.ref_name }}: this run is outdated and stops."
+            exit 1
+          fi
+
       - name: Setup Node
         uses: actions/setup-node@v4
         with:
@@ -90,6 +104,18 @@ jobs:
           rm -rf dist-old
           mkdir -p dist-old
 
+          # ---- STEP 1: build the app from the CURRENT source (= "npm run build" in VS Code). Old dist/ folders of the repo are deleted first ----
+          BUILT_DIR=""
+          if node -e "process.exit(((require('./package.json').scripts||{}).build)?0:1)" 2>/dev/null; then
+            rm -rf dist
+            npm run build
+            for d in dist build; do
+              if [ -f "$d/index.html" ]; then BUILT_DIR="$d"; break; fi
+            done
+          fi
+          echo "FRESH BUILD OUTPUT: ${BUILT_DIR:-none (no build script)}"
+          export TD_BUILT="$BUILT_DIR"
+
           cat > pick-src.mjs <<'EOF'
           import fs from 'fs';
           import path from 'path';
@@ -119,7 +145,12 @@ jobs:
           EOF
 
           # Always use the FRESHEST index.html of the project (several copies may exist: www/, public/, dist/, root ...)
-          SRC_DIR="$(node pick-src.mjs || true)"
+          if [ -n "$BUILT_DIR" ]; then
+            SRC_DIR="$BUILT_DIR"
+            echo "Using the FRESH build output: $SRC_DIR"
+          else
+            SRC_DIR="$(node pick-src.mjs || true)"
+          fi
 
           # Fallback detection (www/, public/, dist/, or root)
           if [ -n "$SRC_DIR" ]; then
@@ -205,10 +236,17 @@ jobs:
               def(p, 'replaceWith', function () { if (this.parentNode) this.parentNode.replaceChild(frag(arguments), this); });
             });
 
-            /* ResizeObserver: simple polling version */
+            /* ResizeObserver: simple polling version (ONE shared timer for all observers, paused while the page is hidden) */
             if (!W.ResizeObserver) {
+              var ROS = [], roTimer = 0;
+              var roTick = function () { if (document.hidden) return; ROS.slice().forEach(function (o) { o._tick(); }); };
+              var roSync = function () {
+                var any = ROS.some(function (o) { return o.items.length > 0; });
+                if (any && !roTimer) roTimer = setInterval(roTick, 400);
+                else if (!any && roTimer) { clearInterval(roTimer); roTimer = 0; }
+              };
               W.ResizeObserver = function (cb) {
-                var self = this; self.cb = cb; self.items = []; self.t = 0;
+                var self = this; self.cb = cb; self.items = [];
                 self._tick = function () {
                   var ch = [];
                   self.items.forEach(function (it) {
@@ -217,10 +255,11 @@ jobs:
                   });
                   if (ch.length) { try { self.cb(ch, self); } catch (e) { console.error(e); } }
                 };
+                ROS.push(self);
               };
-              ResizeObserver.prototype.observe = function (el) { this.items.push({ el: el, w: -1, h: -1 }); if (!this.t) this.t = setInterval(this._tick, 400); };
-              ResizeObserver.prototype.unobserve = function (el) { this.items = this.items.filter(function (i) { return i.el !== el; }); };
-              ResizeObserver.prototype.disconnect = function () { this.items = []; clearInterval(this.t); this.t = 0; };
+              ResizeObserver.prototype.observe = function (el) { this.items.push({ el: el, w: -1, h: -1 }); roSync(); };
+              ResizeObserver.prototype.unobserve = function (el) { this.items = this.items.filter(function (i) { return i.el !== el; }); roSync(); };
+              ResizeObserver.prototype.disconnect = function () { this.items = []; roSync(); };
             }
 
             /* visualViewport stub */
@@ -338,6 +377,8 @@ jobs:
                 try {
                   var name = String(n), val = v == null ? '' : String(v).replace(/^\s+|\s+$/g, ''), prio = pr ? 'important' : '';
                   if (val !== '') {
+                    var cur0 = gv.call(this, name);
+                    if (cur0 !== '' && cur0 === val && gp.call(this, name) === prio) return;
                     var nv;
                     if (name.indexOf('--') === 0) nv = val;
                     else {
@@ -351,6 +392,40 @@ jobs:
                 } catch (e) {}
                 return sp.apply(this, arguments);
               };
+            })();
+
+            /* ===== Firefox 55 only (window.TD_GECKO): MutationObserver loop guard. Gecko reports changes that change nothing, so an observer that
+               re-applies styles/attributes re-triggers itself for ever ("Unresponsive script"). 1) mutations made by the callback itself are dropped
+               (takeRecords), 2) an observer that still fires more than 300 times in one second is switched off and a red note shows which one ===== */
+            (function () {
+              if (!W.TD_GECKO || !W.MutationObserver || W.MutationObserver.__tdSafe) return;
+              var NMO = W.MutationObserver;
+              var SafeMO = function (cb) {
+                var hits = 0, t0 = Date.now(), stopped = false, obs;
+                obs = new NMO(function (recs, o) {
+                  if (stopped) return;
+                  var now = Date.now();
+                  if (now - t0 > 1000) { t0 = now; hits = 0; }
+                  if (++hits > 300) {
+                    stopped = true;
+                    try { obs.disconnect(); } catch (e) {}
+                    var src = ''; try { src = String(cb).replace(/\s+/g, ' ').slice(0, 110); } catch (e) {}
+                    try { console.error('td: MutationObserver loop stopped: ' + src); } catch (e) {}
+                    try {
+                      var d = document.createElement('div');
+                      d.style.cssText = 'position:fixed;left:0;bottom:0;z-index:2147483647;background:#900;color:#fff;font:11px monospace;padding:2px 4px;max-width:100%;overflow:hidden';
+                      d.textContent = 'loop stopped: ' + src;
+                      (document.body || document.documentElement).appendChild(d);
+                    } catch (e) {}
+                    return;
+                  }
+                  try { cb.call(o, recs, o); } finally { try { obs.takeRecords(); } catch (e) {} }
+                });
+                return obs;
+              };
+              SafeMO.prototype = NMO.prototype;
+              SafeMO.__tdSafe = true;
+              W.MutationObserver = SafeMO;
             })();
           })();
           EOF
@@ -981,7 +1056,7 @@ jobs:
             entries.add(path.resolve(p));
           }
           // ---- ALWAYS use the freshest copy of the relevant project files (styles.css, app.js, main.js): the repo may hold older copies elsewhere ----
-          {
+          if (!process.env.TD_BUILT) {
             const RELEVANT = new Set(['styles.css', 'app.js', 'main.js']);
             const dests = new Map();
             const refRe = /<(?:link|script)\b[^>]*?\b(?:href|src)\s*=\s*["']([^"'#?]+)["']/gi;
@@ -1088,6 +1163,8 @@ jobs:
               lines.push('  old fixed month-number size (font-size:2.4rem): ' + yes(/font-size:\s*2\.4rem/.test(m)) + '   <- must be "no"');
               lines.push('  app.js source used: ' + (USED_APP ? USED_APP.f + ' (' + USED_APP.lines + ' lines, md5 ' + USED_APP.md5 + ')' : 'main.js of the repository'));
               if (!/tdGearAndNowBtnSettings/.test(m)) lines.push('WARNING: the newest block is NOT in the built app: the repository copy of app.js that was used is older than your edit.');
+              lines.push('  quick-input block (td-quick-bar): ' + yes(/td-quick-bar/.test(m)) + '   <- must be YES');
+              if (!/td-quick-bar/.test(m)) lines.push('WARNING: the new quick-input block is NOT in the built app (old floating bar).');
               if (/font-size:\s*2\.4rem/.test(m)) lines.push('WARNING: the old fixed month-number size is still in the built app.');
             } catch (e) { lines.push('content check not possible: ' + e.message); }
             lines.forEach((l) => log(l));
