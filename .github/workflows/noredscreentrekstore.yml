@@ -12,10 +12,11 @@ name: Build APK - Android 4.0.4 Legacy Tablet
 on:
   workflow_dispatch:
   push:
+    branches: [main]      # only a push to main starts this workflow (no tags, no other branches)
 
-# several pushes in a row -> only the LAST one is built (older runs are cancelled)
+# several pushes in a row -> only the LAST one is built (older runs are cancelled); the group belongs to THIS workflow only
 concurrency:
-  group: apk-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -1148,6 +1149,21 @@ jobs:
           html = html.replace(/\scrossorigin(=(["'])[^"']*\2)?/gi, '');     // crossorigin breaks file:// loading
           const KEEP_GRID_TAG = process.env.TD_KEEP_GRID === '1' ? '<script>window.TD_KEEP_GRID=true;window.TD_GECKO=true;</script>' : '';
           html = html.replace(/<head([^>]*)>/i, '<head$1>' + KEEP_GRID_TAG + '<script src="./td-polyfills.js"></script><script src="./td-shim.js"></script><script src="./td-cssfix.js"></script><script src="./td-cssfix-run.js"></script><script src="./td-build.js"></script>');
+          if (process.env.TD_KEEP_GRID !== '1') {
+            // BRAVIS ONLY (Chromium 53 has no CSS grid): month widget. The width follows the size slider (--mw-w) and every column is a
+            // percentage of the widget width, so each row adds up to exactly 100% whatever font sizes the PC file brings (no more
+            // diagonal week-number column, no more full-screen width). TrekStor (real CSS grid) and the PC app are not touched.
+            const MW_CSS = [
+              'html body #mw-widget{width:var(--mw-w,320px)!important;min-width:0!important;max-width:calc(100vw - 10px)!important;box-sizing:border-box!important}',
+              'html body #mw-widget .mw-grid{display:flex!important;flex-wrap:wrap!important;align-content:flex-start!important}',
+              'html body #mw-widget .mw-grid>*{box-sizing:border-box!important;min-width:0!important;white-space:nowrap!important;margin:calc(var(--mw-k-gap,1.5)*.6%)!important}',
+              'html body #mw-widget .mw-grid>:nth-child(8n+1){width:10.5%!important}',
+              'html body #mw-widget .mw-grid>:not(:nth-child(8n+1)){width:calc((100% - 16*var(--mw-k-gap,1.5)*.6% - 10.6%)/7)!important}'
+            ].join('\n');
+            const he = html.toLowerCase().lastIndexOf('</head>');
+            const mwTag = '<style id="td-mw-bravis">' + MW_CSS + '</style>';
+            html = he >= 0 ? html.slice(0, he) + mwTag + html.slice(he) : mwTag + html;
+          }
           // tablet helper runs LAST (deferred scripts run in document order, so after main.js)
           const endIdx = html.toLowerCase().lastIndexOf('</html>');
           const tag = '<script defer src="./td-tablet.js"></script><script defer src="./td-conic.js"></script>';

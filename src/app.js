@@ -4339,3 +4339,186 @@ document.addEventListener("DOMContentLoaded", () => {
   [300, 1200, 3000].forEach((ms) => setTimeout(align, ms));  // after the saved settings are applied at start
 })();
 /* =====END BLOCK: the 7 day cells of the header always stay exactly above the table columns (all devices) ===== */
+
+/* ===== BLOCK: 7 BUILT-IN MELODIES (made by JavaScript itself: no files, no internet, same on every device) =====
+   Near every "mp3 upload" button (alarm 1, alarm 2, extra alarms, event sound) a check box appears.
+   Checked  -> that sound plays the chosen melody instead of the uploaded mp3 (each sound has its own melody).
+   Unchecked -> everything works exactly as before. */
+(() => {
+  'use strict';
+  if (window.tdMelodies || !window.HTMLMediaElement) return;
+  window.tdMelodies = true;
+
+  const SR = 22050;                                     // 16-bit mono WAV: plays in any browser / WebView
+  const NAMES = ['1. Цифровий будильник', '2. М\u2019який дзвін', '3. Ранковий арпеджіо', '4. Телефонний дзвінок',
+                 '5. Три ніжні ноти', '6. Сонар', '7. Весела мелодія'];
+
+  // ---------- synthesis ----------
+  const N = { C5: 523.25, D5: 587.33, E5: 659.25, G5: 783.99, A5: 880, C6: 1046.5, E6: 1318.5 };
+  const BELL = [[1, 1], [2.76, .45], [5.4, .2], [8.9, .1]], MB = [[1, 1], [2, .3], [3, .12]],
+        DD = [[1, 1], [2, .35], [4, .1]], MAR = [[1, 1], [4, .25]];
+  const rest = (d) => new Float32Array(Math.round(SR * d));
+  const join = (parts) => {
+    let n = 0; parts.forEach((p) => { n += p.length; });
+    const o = new Float32Array(n); let k = 0;
+    parts.forEach((p) => { o.set(p, k); k += p.length; });
+    return o;
+  };
+  function tone(f, d, o) {                              // o: {a: attack s, dec: decay s, h: [[harmonic, level]...]}
+    o = o || {};
+    const n = Math.round(SR * d), out = new Float32Array(n), h = o.h || [[1, 1]], a = o.a || 0.005;
+    for (let i = 0; i < n; i++) {
+      const t = i / SR;
+      let env = Math.min(1, t / a) * Math.min(1, (d - t) / 0.012);
+      if (o.dec) env *= Math.exp(-t / o.dec);
+      let v = 0;
+      for (let k = 0; k < h.length; k++) v += h[k][1] * Math.sin(6.283185307 * f * h[k][0] * t);
+      out[i] = v * env;
+    }
+    return out;
+  }
+  function ring(d) {                                    // old telephone: 440 + 480 Hz, trembling
+    const n = Math.round(SR * d), out = new Float32Array(n);
+    for (let i = 0; i < n; i++) {
+      const t = i / SR;
+      out[i] = (Math.sin(6.283185307 * 440 * t) + Math.sin(6.283185307 * 480 * t)) *
+               Math.min(1, t / 0.01, (d - t) / 0.01) * (0.6 + 0.4 * Math.sin(6.283185307 * 20 * t));
+    }
+    return out;
+  }
+  const MEL = [
+    () => { const b = join([tone(2000, .08), rest(.07)]); return join([b, b, b, b, rest(.5), b, b, b, b, rest(.3)]); },
+    () => join([tone(N.E6, .9, { dec: .45, h: BELL }), tone(N.C6, 2.2, { dec: .6, h: BELL })]),
+    () => join(['C5', 'E5', 'G5', 'C6', 'G5', 'E5'].map((k) => tone(N[k], .35, { dec: .12, h: MB }))
+                 .concat([tone(N.C6, .8, { dec: .3, h: MB }), rest(.4)])),
+    () => join([ring(.9), rest(.25), ring(.9), rest(1.2)]),
+    () => join([tone(N.G5, .7, { dec: .25, h: DD }), tone(N.E5, .7, { dec: .25, h: DD }), tone(N.C5, 1.4, { dec: .45, h: DD }), rest(.4)]),
+    () => { const p = tone(1200, 1.4, { a: .003, dec: .35, h: [[1, 1], [2, .15]] }); return join([p, rest(.3), p]); },
+    () => join([['E5', .2], ['G5', .2], ['A5', .2], ['G5', .2], ['E5', .2], ['C5', .4], ['D5', .2], ['E5', .6]]
+                 .map((x) => tone(N[x[0]], x[1], { dec: .1, h: MAR })).concat([rest(.4)]))
+  ];
+
+  function wavUri(f) {                                  // Float32 samples -> "data:audio/wav;base64,..."
+    let peak = 0;
+    for (let i = 0; i < f.length; i++) peak = Math.max(peak, Math.abs(f[i]));
+    const g = peak ? 0.7 * 32767 / peak : 0, n = f.length, buf = new ArrayBuffer(44 + n * 2), dv = new DataView(buf);
+    const str = (o, s) => { for (let i = 0; i < s.length; i++) dv.setUint8(o + i, s.charCodeAt(i)); };
+    str(0, 'RIFF'); dv.setUint32(4, 36 + n * 2, true); str(8, 'WAVE'); str(12, 'fmt ');
+    dv.setUint32(16, 16, true); dv.setUint16(20, 1, true); dv.setUint16(22, 1, true);
+    dv.setUint32(24, SR, true); dv.setUint32(28, SR * 2, true); dv.setUint16(32, 2, true); dv.setUint16(34, 16, true);
+    str(36, 'data'); dv.setUint32(40, n * 2, true);
+    for (let i = 0; i < n; i++) dv.setInt16(44 + i * 2, Math.round(f[i] * g), true);
+    const u8 = new Uint8Array(buf); let bin = '';
+    for (let i = 0; i < u8.length; i += 4096) bin += String.fromCharCode.apply(null, Array.prototype.slice.call(u8.subarray(i, i + 4096)));
+    return 'data:audio/wav;base64,' + btoa(bin);
+  }
+  const cache = {};
+  const melodyUrl = (id) => cache[id] || (cache[id] = wavUri(MEL[id - 1]()));   // made once, only when needed
+
+  // ---------- settings (kept in localStorage, one pair per sound) ----------
+  const get = (k) => { try { return localStorage.getItem(k); } catch (e) { return null; } };
+  const set = (k, v) => { try { localStorage.setItem(k, v); } catch (e) {} };
+  const isOn = (slot) => get('td-mel-on-' + slot) === '1';
+  const melId = (slot) => Math.max(1, Math.min(MEL.length, parseInt(get('td-mel-id-' + slot), 10) || 1));
+
+  // ---------- which sound is this audio element? ----------
+  function slotOf(el) {
+    if (el.__tdPrev) return null;
+    if (el === window.globalAlarmAudio) return 'a1';
+    if (el === window.audio2) return 'a2';
+    for (let n = 3; n <= 30; n++) if (el === window['audio' + n]) return 'a' + n;
+    return (el.loop && !el.parentNode) ? 'ev' : null;      // the looping player of the event sound
+  }
+
+  // ---------- the switch ----------
+  // The app puts the uploaded mp3 into the player (player.src = ...) right before every play(). So the switch sits on that very
+  // assignment: for a sound whose check box is ticked, whatever the app assigns is replaced by the chosen melody.
+  // Unticked sounds are not touched at all: the app's own value goes through unchanged.
+  const rawSet = (el, v) => { el.__tdRaw = 1; try { el.src = v; } finally { el.__tdRaw = 0; } };
+  const srcDesc = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'src');
+  if (srcDesc && srcDesc.set && srcDesc.get) {
+    Object.defineProperty(HTMLMediaElement.prototype, 'src', {
+      configurable: true, enumerable: srcDesc.enumerable,
+      get: function () { return srcDesc.get.call(this); },
+      set: function (v) {
+        try {
+          if (!this.__tdRaw) {
+            const slot = slotOf(this);
+            if (slot) {
+              this.__tdOrig = v;                                   // what the app wanted to play
+              if (isOn(slot)) { v = melodyUrl(melId(slot)); this.__tdMel = v; } else this.__tdMel = undefined;
+            }
+          }
+        } catch (e) {}
+        srcDesc.set.call(this, v);
+      }
+    });
+  }
+  // second safety: right before play() the source must match the check box (covers sounds that are not re-assigned every time)
+  const Aud = window.HTMLAudioElement || HTMLMediaElement;
+  const prevPlay = Aud.prototype.play;                             // the app's own wrapper (or the native one)
+  Aud.prototype.play = function () {
+    try {
+      const slot = slotOf(this);
+      if (slot) {
+        if (isOn(slot)) {
+          const u = melodyUrl(melId(slot));
+          if (this.src !== u) { this.__tdMel = u; rawSet(this, u); }
+        } else if (this.__tdMel && this.src === this.__tdMel) {    // check box switched off -> give the app's source back
+          this.__tdMel = undefined; rawSet(this, this.__tdOrig || '');
+        }
+      }
+    } catch (e) {}
+    return prevPlay.apply(this, arguments);
+  };
+
+  // ---------- preview (4 seconds) ----------
+  let prev = null, prevTimer = 0;
+  function stopPreview() { clearTimeout(prevTimer); if (prev) { try { prev.pause(); } catch (e) {} prev = null; } }
+  function preview(id) {
+    stopPreview();
+    prev = new Audio(); prev.__tdPrev = true; prev.src = melodyUrl(id);
+    const v = document.getElementById('alarm-vol'), n = parseInt(v && v.value, 10);
+    prev.volume = Math.max(0, Math.min(1, (isNaN(n) ? 35 : n) / 100));
+    const pr = prev.play(); if (pr && pr.catch) pr.catch(() => {});
+    prevTimer = setTimeout(stopPreview, 4000);
+  }
+
+  // ---------- check box + list under every mp3 upload button ----------
+  function addUi(btn, slot) {
+    if (!btn || btn.__tdMelUi) return;
+    btn.__tdMelUi = 1;
+    const anchor = document.getElementById(btn.id.replace(/-btn$/, '-msg')) || btn;
+    const box = document.createElement('div');
+    box.style.cssText = 'margin-top:6px;font-family:sans-serif;font-size:12px;color:#323130;text-align:left;';
+    box.innerHTML =
+      '<label style="display:block;cursor:pointer;"><input type="checkbox" class="td-mel-on" style="margin-right:6px;vertical-align:middle;">' +
+      'Вбудована мелодія замість mp3</label>' +
+      '<div class="td-mel-row" style="display:none;margin-top:4px;"><select class="td-mel-sel" ' +
+      'style="width:70%;padding:4px;font-size:13px;box-sizing:border-box;"></select>' +
+      '<button type="button" class="td-mel-play" style="width:26%;margin-left:3%;padding:4px 0;font-size:13px;cursor:pointer;">\u25B6</button></div>';
+    const cb = box.querySelector('.td-mel-on'), row = box.querySelector('.td-mel-row'),
+          sel = box.querySelector('.td-mel-sel'), pl = box.querySelector('.td-mel-play');
+    NAMES.forEach((t, i) => { const o = document.createElement('option'); o.value = String(i + 1); o.textContent = t; sel.appendChild(o); });
+    cb.checked = isOn(slot); sel.value = String(melId(slot)); row.style.display = cb.checked ? 'block' : 'none';
+    cb.onchange = () => { set('td-mel-on-' + slot, cb.checked ? '1' : '0'); row.style.display = cb.checked ? 'block' : 'none'; if (!cb.checked) stopPreview(); };
+    sel.onchange = () => { set('td-mel-id-' + slot, sel.value); preview(parseInt(sel.value, 10)); };
+    pl.onclick = () => preview(parseInt(sel.value, 10));
+    anchor.parentNode.insertBefore(box, anchor.nextSibling);
+  }
+  let watching = false;
+  function scan() {
+    addUi(document.getElementById('db-btn'), 'a1');                       // alarm 1
+    for (let n = 2; n <= 30; n++) addUi(document.getElementById('db' + n + '-btn'), 'a' + n);   // alarm 2 and extra alarms
+    addUi(document.getElementById('pas-btn'), 'ev');                      // event sound
+    const panel = document.getElementById('panel');                       // new alarms are added into the settings panel later
+    if (panel && !watching && window.MutationObserver) {
+      watching = true;
+      let t = 0;
+      new MutationObserver(() => { clearTimeout(t); t = setTimeout(scan, 300); }).observe(panel, { childList: true, subtree: true });
+    }
+  }
+  document.addEventListener('DOMContentLoaded', scan);
+  window.addEventListener('load', scan);
+  [400, 1500, 4000].forEach((ms) => setTimeout(scan, ms));
+})();
