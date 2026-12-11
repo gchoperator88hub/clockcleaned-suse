@@ -4350,8 +4350,12 @@ document.addEventListener("DOMContentLoaded", () => {
   window.tdMelodies = true;
 
   const SR = 22050;                                     // 16-bit mono WAV: plays in any browser / WebView
-  const NAMES = ['1. Цифровий будильник', '2. М\u2019який дзвін', '3. Ранковий арпеджіо', '4. Телефонний дзвінок',
-                 '5. Три ніжні ноти', '6. Сонар', '7. Весела мелодія'];
+  let EN = false;                                       // language: the same switch as the rest of the app (set in settings, applied after restart)
+  try { EN = localStorage.getItem('app-lang') === 'en'; } catch (e) {}
+  const NAMES = EN
+    ? ['1. Digital alarm clock', '2. Soft bell chime', '3. Morning arpeggio', '4. Phone double ring', '5. Three gentle notes', '6. Sonar', '7. Cheerful melody']
+    : ['1. Цифровий будильник', '2. М\u2019який дзвін', '3. Ранковий арпеджіо', '4. Телефонний дзвінок', '5. Три ніжні ноти', '6. Сонар', '7. Весела мелодія'];
+  const LABEL = EN ? 'Built-in melody instead of mp3' : 'Вбудована мелодія замість mp3';
 
   // ---------- synthesis ----------
   const N = { C5: 523.25, D5: 587.33, E5: 659.25, G5: 783.99, A5: 880, C6: 1046.5, E6: 1318.5 };
@@ -4490,10 +4494,11 @@ document.addEventListener("DOMContentLoaded", () => {
     btn.__tdMelUi = 1;
     const anchor = document.getElementById(btn.id.replace(/-btn$/, '-msg')) || btn;
     const box = document.createElement('div');
+    box.setAttribute('data-no-tr', '1');                                  // the app's translator leaves this box alone (texts are already in the right language)
     box.style.cssText = 'margin-top:6px;font-family:sans-serif;font-size:12px;color:#323130;text-align:left;';
     box.innerHTML =
       '<label style="display:block;cursor:pointer;"><input type="checkbox" class="td-mel-on" style="margin-right:6px;vertical-align:middle;">' +
-      'Вбудована мелодія замість mp3</label>' +
+      LABEL + '</label>' +
       '<div class="td-mel-row" style="display:none;margin-top:4px;"><select class="td-mel-sel" ' +
       'style="width:70%;padding:4px;font-size:13px;box-sizing:border-box;"></select>' +
       '<button type="button" class="td-mel-play" style="width:26%;margin-left:3%;padding:4px 0;font-size:13px;cursor:pointer;">\u25B6</button></div>';
@@ -4506,8 +4511,19 @@ document.addEventListener("DOMContentLoaded", () => {
     pl.onclick = () => preview(parseInt(sel.value, 10));
     anchor.parentNode.insertBefore(box, anchor.nextSibling);
   }
+  // The app forgets the file name label after a restart and shows "Waiting for file..." although the mp3 is still saved
+  // (checked: the file stays in the app's storage and still plays). The saved name is put back under the button.
+  function restoreNames() {
+    const pairs = [['db-msg', 'alarm1-filename'], ['pas-msg', 'pas-filename']];
+    for (let n = 2; n <= 30; n++) pairs.push(['db' + n + '-msg', 'alarm' + n + '-filename']);
+    pairs.forEach((x) => {
+      const el = document.getElementById(x[0]), name = get(x[1]);
+      if (el && name && name.indexOf('\u2705') >= 0 && (el.textContent || '').indexOf('\u2705') < 0) el.textContent = name;
+    });
+  }
   let watching = false;
   function scan() {
+    restoreNames();
     addUi(document.getElementById('db-btn'), 'a1');                       // alarm 1
     for (let n = 2; n <= 30; n++) addUi(document.getElementById('db' + n + '-btn'), 'a' + n);   // alarm 2 and extra alarms
     addUi(document.getElementById('pas-btn'), 'ev');                      // event sound
@@ -4522,3 +4538,4 @@ document.addEventListener("DOMContentLoaded", () => {
   window.addEventListener('load', scan);
   [400, 1500, 4000].forEach((ms) => setTimeout(scan, ms));
 })();
+/* =====END BLOCK 7 ===== */

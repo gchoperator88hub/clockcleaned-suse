@@ -845,6 +845,7 @@ jobs:
           cat > prep-old.mjs <<'EOF'
           import fs from 'fs';
           import path from 'path';
+          import { execFileSync } from 'child_process';
           import { createRequire } from 'module';
           const require = createRequire(path.resolve('package.json'));
           const esbuild = require('esbuild');
@@ -1000,7 +1001,17 @@ jobs:
           const HF_URL = 'https://huggingface.co/spaces/gchgch/clock/resolve/main/public/alarm.mp3';
           let ALARM_REL = './alarm-default.wav';
           {
-            const mp3 = findInRepo('alarm.mp3');
+            let mp3 = findInRepo('alarm.mp3');
+            if (!mp3) {
+              // the PC app plays THIS file when no mp3 is uploaded -> the tablet gets the very same default melody, built into the APK (works offline)
+              try {
+                execFileSync('curl', ['-fsSL', '--retry', '2', '--max-time', '60', '-o', 'hf-alarm.mp3', process.env.TD_ALARM_URL || HF_URL], { stdio: 'ignore' });
+                const b = fs.readFileSync('hf-alarm.mp3');
+                const isMp3 = b.length > 4000 && ((b[0] === 0x49 && b[1] === 0x44 && b[2] === 0x33) || (b[0] === 0xff && (b[1] & 0xe0) === 0xe0));
+                if (isMp3) { mp3 = 'hf-alarm.mp3'; log('offline alarm melody: downloaded the same alarm.mp3 the PC app plays (' + b.length + ' bytes)'); }
+                else log('offline alarm melody: the downloaded file is not an mp3 -> generated beep instead');
+              } catch (e) { log('offline alarm melody: download of the PC melody failed (' + String(e.message || e).split('\n')[0].slice(0, 90) + ') -> generated beep instead'); }
+            }
             if (mp3) { fs.copyFileSync(mp3, 'dist-old/alarm.mp3'); ALARM_REL = './alarm.mp3'; log('offline alarm melody: your', mp3, '->', ALARM_REL); }
             else {
               const sr = 16000, n = sr * 3, buf = Buffer.alloc(44 + n * 2);
