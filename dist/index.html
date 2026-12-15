@@ -4985,7 +4985,7 @@ window.addEventListener('DOMContentLoaded', () => {
 })();
 </script>
 
-<!-- ===== БЛОК 19 (ОНОВЛЕНИЙ): МЕЛОДІЇ-НАГАДУВАННЯ ДЛЯ ПОДІЙ — «за N хв до» АБО «о хвилині ХХ всередині півгодини» ===== -->
+<!-- ===== БЛОК 19 (ВИПРАВЛЕНИЙ): МЕЛОДІЇ-НАГАДУВАННЯ ДЛЯ ПОДІЙ — «за N хв до» АБО «о хвилині ХХ всередині півгодини» ===== -->
 <script>
 (() => {
   const ready = (f) => document.readyState === 'loading' ? document.addEventListener('DOMContentLoaded', f) : f();
@@ -5052,6 +5052,17 @@ window.addEventListener('DOMContentLoaded', () => {
       .pl-row .pa-bell.on { background: var(--pa-bell, #ff9800); border-color: var(--pa-bell, #ff9800); }
       .pl-row .pa-wrap { flex: none; display: flex; align-items: center; gap: 4px; visibility: hidden; font-weight: 700; color: var(--pl-time-c, #6264a7); }
       .pl-row .pa-bell.on + .pa-wrap { visibility: visible; }
+      .pl-row { padding-right: var(--pa-pad, calc(var(--sb-w, 14px) + 14px)) !important; }   /* поле хвилин не ховається під смугою прокрутки (ширина міряється js) */
+      /* вікно події на весь екран: кнопка СТОП / закрити ЗАВЖДИ видима - вміст не виштовхує її за верхній край і вона липне до верху при прокрутці */
+      html body #pl-next.nef-fullscreen { justify-content: flex-start !important; padding-right: calc(var(--sb-w, 14px) + 20px) !important; }
+      html body #pl-next.nef-fullscreen > #pa-stopbtn { margin-top: auto !important; position: -webkit-sticky; position: sticky; top: 0; z-index: 5;
+        min-height: 40px; display: flex !important; align-items: center; justify-content: center; text-align: center !important; }
+      html body #pl-next.nef-fullscreen > :last-child { margin-bottom: auto !important; }
+      /* старі браузери без position: sticky (напр. Chromium 53 на Bravis): кнопка прибита до верху екрана */
+      html.pa-nosticky body #pl-next.nef-fullscreen { padding-top: 76px !important; }
+      html.pa-nosticky body #pl-next.nef-fullscreen > #pa-stopbtn { position: fixed !important; top: 0; left: 0; right: 0; margin: 0 !important; z-index: 2147483001; }
+      /* на вузькому екрані з широкою смугою поле тексту звужується, а не виштовхує поле хвилин під смугу */
+      html body #day-modal .pl-row .pl-in, html body #mw-note-modal .pl-row .pl-in { min-width: 56px !important; }
       .pl-row .pa-min { width: 4.2em; padding: 6px; font-size: 1.1rem; border: 1px solid #767676; border-radius: 4px; }
       .pl-row .pa-mode { padding: 6px; font-size: 1.05rem; border: 1px solid #767676; border-radius: 4px; font-weight: 700; }
       .pl-row .pa-at { width: 3.2em; padding: 6px; font-size: 1.1rem; text-align: center; border: 1px solid #767676; border-radius: 4px; }
@@ -5086,10 +5097,17 @@ window.addEventListener('DOMContentLoaded', () => {
       try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {}); } catch (e) {}
     };
 
-    // ---------- Мелодія (той самий підхід, що й у будильників: mp3 з IndexedDB, гучність і тривалість з налаштувань) ----------
+    // ---------- Мелодія (mp3 з IndexedDB або вибрана вбудована мелодія; гучність і тривалість з налаштувань) ----------
+    // ЗАМІНА. Звук події = завантажений mp3 або мелодія з галочки (як і раніше), нічого стороннього не додається.
+    // Виправлено:
+    //  1) кнопка «СТОП / натисніть, щоб увімкнути звук» працює завжди: якщо звук неможливо відтворити зовсім
+    //     (немає ні mp3, ні мелодії, а стандартний файл недоступний) - подія просто завершується, кнопка не «зависає»;
+    //  2) старий (скасований) запуск більше не може зіпсувати стан кнопки;
+    //  3) після СТОП зміна хвилин у тій самій події (особливо в поточному слоті) більше не запускає мелодію знову.
     const audio = new Audio();
     audio.loop = true;
     let ownUrl = null, playing = false, blocked = false, stopTimer = null;
+    let tries = 0;                                      // номер останнього запуску
     const DB = 'PlannerAlarmDB', STORE = 'mp3';
     function openDb(cb) {
       try {
@@ -5118,16 +5136,31 @@ window.addEventListener('DOMContentLoaded', () => {
       return Math.max(5, Math.min(3600, isNaN(n) ? 300 : n));
     };
     function armStop() { clearTimeout(stopTimer); stopTimer = setTimeout(() => stopSound(), duration() * 1000); }
+
+    // один запуск звуку
+    function attempt() {
+      const my = ++tries;
+      audio.volume = volume();
+      let pr;
+      try { pr = audio.play(); } catch (e) { pr = Promise.reject(e); }
+      const ok = () => { if (my !== tries) return; playing = true; blocked = false; armStop(); ui(); };
+      const bad = (err) => {
+        if (my !== tries) return;                                        // цей запуск уже скасовано новішим: ігноруємо
+        const name = err && err.name;
+        if (name === 'NotAllowedError' || name === 'AbortError') {       // браузер чекає на клік (або запуск перервано): кнопка/клік запустить знову
+          playing = false; blocked = true; ui(); return;
+        }
+        stopSound();                                                     // звук неможливо відтворити зовсім: завершуємо подію, кнопка не зависає
+      };
+      if (pr && pr.then) pr.then(ok, bad); else ok();
+    }
     function startSound() {
       stopSound(true);
       audio.src = ownUrl || DEFAULT_URL;
-      audio.volume = volume();
-      const pr = audio.play();
-      const ok = () => { playing = true; blocked = false; armStop(); ui(); };
-      const bad = () => { playing = false; blocked = true; ui(); };       // браузер чекає на перший клік по сторінці
-      if (pr && pr.then) pr.then(ok, bad); else ok();
+      attempt();
     }
     function stopSound(quiet) {
+      tries++;                                                           // скасовує запуски, що ще чекають
       clearTimeout(stopTimer);
       try { audio.pause(); audio.currentTime = 0; } catch (e) {}
       playing = false; blocked = false;
@@ -5135,10 +5168,12 @@ window.addEventListener('DOMContentLoaded', () => {
     }
     function retryBlocked() {
       if (!blocked) return;
-      audio.volume = volume();
-      const pr = audio.play();
-      if (pr && pr.then) pr.then(() => { playing = true; blocked = false; armStop(); ui(); }, () => {});
+      blocked = false;                                                   // чекаємо результат запуску; якщо знову заблоковано - bad() поверне blocked
+      attempt();
     }
+    audio.addEventListener('error', () => {                              // файл не завантажився вже після старту
+      if (audio.getAttribute('src') && (playing || blocked)) stopSound();
+    });
     // перший клік/клавіша на сторінці дозволяє звук; якщо мелодія була заблокована — запускаємо її
     const onGesture = (e) => {
       if (e.target && e.target.closest && e.target.closest('#pa-stopbtn, #pa-stop')) return;
@@ -5148,20 +5183,34 @@ window.addEventListener('DOMContentLoaded', () => {
     document.addEventListener('keydown', onGesture, true);
 
     // ---------- Планувальник: щосекунди (рідше, коли нагадувань поблизу немає) ----------
+    // подія = клітинка планувальника (без значення хвилин): так зміна хвилин не вважається «новою» подією
+    const slotKey = (it) => 's:' + it.id.split('|').slice(0, 2).join('|');
     let timer = null;
     function tick() {
-      if (dirty) { items = buildItems(parse(ls.get(PKEY)), getAl()); dirty = false; }
+      if (dirty) {
+        items = buildItems(parse(ls.get(PKEY)), getAl()); dirty = false;
+        const live = {};
+        items.forEach((it) => { live[slotKey(it)] = 1; });
+        Object.keys(firedMem).forEach((k) => {                                                                  // нагадування вимкнули -> наступне вмикання спрацює знову
+          const sk = k.indexOf('s:') === 0 ? k : 's:' + k.split('|').slice(0, 2).join('|');
+          if (!live[sk]) delete firedMem[k];
+        });
+      }
       const now = Date.now();
       let delay = 15000;
       if (enabled()) {
-        const due = dueItems(items, firedMem, now);
+        // хвилини змінили вже після того, як ця подія грала: момент, що вже минув, не запускає мелодію вдруге
+        const due = dueItems(items, firedMem, now).filter((it) => !(firedMem[slotKey(it)] && it.at <= firedMem[slotKey(it)]));
         if (due.length) {
-          due.forEach((it) => { firedMem[it.id] = now; });
+          due.forEach((it) => { firedMem[it.id] = now; firedMem[slotKey(it)] = now; });
           saveFired();
           startSound();
         }
-        const nxt = items.find((it) => it.lim > now && !firedMem[it.id]);
-        if (nxt) delay = (nxt.at - now) > 120000 ? 5000 : 1000;
+        const nxt = items.find((it) => it.lim > now && !firedMem[it.id] && !(firedMem[slotKey(it)] && it.at <= firedMem[slotKey(it)]));
+        if (nxt) {                                                       // будильник за дні/місяці: рідкі пробудження, але останнє - рівно в момент `at`
+          const diff = nxt.at - now;
+          delay = diff <= 0 ? 1000 : Math.max(200, Math.min(diff, diff > 3600000 ? 30000 : (diff > 120000 ? 5000 : 1000)));
+        }
       }
       clearTimeout(timer);
       timer = setTimeout(tick, delay);
@@ -5171,6 +5220,42 @@ window.addEventListener('DOMContentLoaded', () => {
     window.addEventListener('pa:changed', kick);
     window.addEventListener('storage', kick);
     document.addEventListener('visibilitychange', () => { if (!document.hidden) tick(); });
+    window.addEventListener('focus', () => tick());                     // планшет/телефон «прокинувся»
+    window.addEventListener('pageshow', () => tick());
+
+    try {                                                               // чи знає браузер position: sticky
+      if (!(window.CSS && CSS.supports && (CSS.supports('position', 'sticky') || CSS.supports('position', '-webkit-sticky')))) document.documentElement.classList.add('pa-nosticky');
+    } catch (e) { document.documentElement.classList.add('pa-nosticky'); }
+
+    // ---------- Поле хвилин не ховається під смугою прокрутки вікна ----------
+    // Смуга (#td-modal-sb-track) має розмір з налаштувань (--sb-w) і залежить від масштабу, тому її реальне положення міряється:
+    // рядки планувальника отримують справа стільки місця, скільки смуга їх перекриває (+10 px).
+    let padTimer = 0, padLast = null;
+    function fitPad() {
+      padTimer = 0;
+      let v = '';
+      const tr = document.getElementById('td-modal-sb-track');
+      const plan = document.querySelector('#day-modal.open .pl-plan, #mw-note-modal.open .pl-plan');
+      if (tr && plan && tr.style.display !== 'none') {
+        const t = tr.getBoundingClientRect(), p = plan.getBoundingClientRect();
+        v = Math.max(10, Math.ceil(p.right - t.left + 10)) + 'px';
+      }
+      if (v === padLast) return;
+      padLast = v;
+      if (v) document.documentElement.style.setProperty('--pa-pad', v); else document.documentElement.style.removeProperty('--pa-pad');
+    }
+    const schedFit = () => { if (!padTimer) padTimer = setTimeout(fitPad, 60); };
+    window.addEventListener('resize', schedFit);
+    if (window.visualViewport) { window.visualViewport.addEventListener('resize', schedFit); window.visualViewport.addEventListener('scroll', schedFit); }
+    ['input', 'change', 'click', 'pointerup'].forEach((ev) => document.addEventListener(ev, schedFit, true));   // повзунок розміру смуги, відкриття вікна
+    const watchTrack = () => {
+      const tr = document.getElementById('td-modal-sb-track');
+      if (!tr) return false;
+      if (!tr.__paw) { tr.__paw = 1; new MutationObserver(schedFit).observe(tr, { attributes: true, attributeFilter: ['style'] }); }
+      return true;
+    };
+    if (!watchTrack()) { let n = 0; const iv = setInterval(() => { if (watchTrack() || ++n > 40) clearInterval(iv); schedFit(); }, 500); }
+    schedFit();
 
     // ---------- Кнопка СТОП замість першого рядка у віджеті найближчої події ----------
     const fb = document.createElement('button');
@@ -5469,8 +5554,7 @@ window.addEventListener('DOMContentLoaded', () => {
   });
 })();
 </script>
-
-
+<!-- ===== БЛОК 19 END (ОНОВЛЕНИЙ): МЕЛОДІЇ-НАГАДУВАННЯ ДЛЯ ПОДІЙ — «за N хв до» АБО «о хвилині ХХ всередині півгодини» ===== -->
 
 <!-- ===== NEXT EVENT WIDGET: SPACING, LINE COLORS, VISIBLE DATE ===== -->
 <style id="next-event-final-css">
@@ -10780,8 +10864,7 @@ window.addEventListener('DOMContentLoaded', () => {
   else start();
 })();
 </script>
-<!-- END ALARM 1: TIME FIELD UNDER "ТИП ВСТАНОВЛЕННЯ" jewshit bastards guts back into stupid jewpig pederasts amodei & altman pichai gates hf delan vaginas.
-fuck off to auschwitz gas chamber, stupid jewpig -->
+<!-- END ALARM 1: TIME FIELD UNDER "ТИП ВСТАНОВЛЕННЯ" -->
 
 
 
